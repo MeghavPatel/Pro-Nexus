@@ -4,6 +4,7 @@ Provides low-frequency, lightweight monitoring and protection against resource s
 Uses native Windows ctypes calls for zero-dependency, microsecond-level telemetry.
 """
 import ctypes
+import math
 import os
 import time
 import asyncio
@@ -37,7 +38,7 @@ class _FILETIME(ctypes.Structure):
 class ResourceManager:
     _instance: Optional["ResourceManager"] = None
 
-    def __init__(self):
+    def __init__(self, prime_cpu_baseline: bool = True):
         self.is_monitoring = False
         self.sample_interval = RESOURCE_SAMPLE_INTERVAL_SEC
         self.max_cpu_limit = MAX_SAFE_CPU_PERCENT
@@ -47,20 +48,23 @@ class ResourceManager:
         self._last_cpu_time = 0.0
         self._last_system_times = None
         self._last_metrics: Dict[str, Any] = {
-            "cpu_percent": 0.0,
-            "ram_used_gb": 0.0,
-            "ram_total_gb": 16.0,
-            "ram_available_gb": 8.0,
-            "ram_load_percent": 0.0,
+            "cpu_percent": None,
+            "ram_used_gb": None,
+            "ram_total_gb": None,
+            "ram_available_gb": None,
+            "ram_load_percent": None,
             "process_ram_mb": 0.0,
-            "status": "normal",
+            "status": "constrained",
             "active_tasks_count": 0,
-            "can_start_heavy_task": True,
+            "can_start_heavy_task": False,
+            "telemetry_available": False,
             "timestamp": time.time()
         }
         self._monitor_task: Optional[asyncio.Task] = None
         # Load user-configured limits from SQLite, falling back to safe defaults
         self._load_persisted_settings()
+        if prime_cpu_baseline:
+            self._get_system_cpu()
 
     def _load_persisted_settings(self):
         """Load user-configured limits from SQLite, enforcing non-overridable hard boundaries."""
@@ -101,16 +105,59 @@ class ResourceManager:
         """The stricter of configured limit and hard safety boundary."""
         return max(self.min_ram_limit_gb, HARD_MIN_AVAILABLE_RAM_GB)
 
-    def check_inference_admission(self) -> tuple[bool, Optional[str]]:
+    @staticmethod
+    def _is_valid_number(value: Any, min_val: Optional[float] = None, max_val: Optional[float] = None) -> bool:
+        """Validate finite non-boolean numeric telemetry values within optional bounds."""
+        if value is None or isinstance(value, bool) or not isinstance(value, (int, float)):
+            return False
+        if not math.isfinite(float(value)):
+            return False
+        if min_val is not None and float(value) < min_val:
+            return False
+        if max_val is not None and float(value) > max_val:
+            return False
+        return True
+
+    def check_inference_admission(self, min_ram_override_gb: Optional[float] = None) -> tuple[bool, Optional[str]]:
         """
         Evaluates whether current system resources permit starting local AI inference:
+        - Fails closed if CPU or RAM telemetry is missing, unavailable, or malformed.
         - CPU percent must not exceed effective_max_cpu (<= 80.0%).
-        - Available RAM must not fall below effective_min_ram (>= 2.0 GB).
+        - Available RAM must not fall below the stricter of effective_min_ram (>= 2.0 GB)
+          and any model-specific reserve override (e.g. 4.0 GB for Phi-4-mini).
         Returns (admitted: bool, reason_if_rejected: Optional[str]).
         """
         metrics = self.sample_metrics()
-        cpu = metrics["cpu_percent"]
-        avail_ram = metrics["ram_available_gb"]
+        if not isinstance(metrics, dict):
+            return (
+                False,
+                "Resource telemetry unavailable (malformed metrics structure). "
+                "Inference rejected to protect system stability."
+            )
+
+        if metrics.get("telemetry_available") is False:
+            return (
+                False,
+                "Resource telemetry unavailable or incomplete. "
+                "Inference rejected safely because CPU or RAM availability could not be verified."
+            )
+
+        cpu = metrics.get("cpu_percent")
+        avail_ram = metrics.get("ram_available_gb")
+
+        if not self._is_valid_number(cpu, 0.0, 100.0):
+            return (
+                False,
+                "CPU utilization telemetry is unavailable or invalid. "
+                "Inference rejected safely."
+            )
+
+        if not self._is_valid_number(avail_ram, 0.0, None):
+            return (
+                False,
+                "Available RAM telemetry is unavailable or invalid. "
+                "Inference rejected safely."
+            )
 
         if cpu > self.effective_max_cpu:
             return (
@@ -119,10 +166,14 @@ class ResourceManager:
                 "Inference rejected to preserve system and Antigravity responsiveness."
             )
 
-        if avail_ram < self.effective_min_ram:
+        required_ram = self.effective_min_ram
+        if min_ram_override_gb is not None:
+            required_ram = max(required_ram, float(min_ram_override_gb))
+
+        if avail_ram < required_ram:
             return (
                 False,
-                f"Available RAM too low ({avail_ram} GB < reserve {self.effective_min_ram} GB). "
+                f"Available RAM too low ({avail_ram} GB < reserve {required_ram} GB). "
                 "Inference rejected to preserve Antigravity & OS priority reserve."
             )
 
@@ -179,30 +230,43 @@ class ResourceManager:
             cls._instance = ResourceManager()
         return cls._instance
 
-    def _get_ram_info(self) -> Dict[str, float]:
-        """Query physical RAM using Windows GlobalMemoryStatusEx via ctypes."""
+    def _get_ram_info(self) -> Optional[Dict[str, float]]:
+        """Query physical RAM using Windows GlobalMemoryStatusEx via ctypes. Returns None on failure."""
         try:
             mem = _MEMORYSTATUSEX()
             mem.dwLength = ctypes.sizeof(_MEMORYSTATUSEX)
-            if ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)):
-                total_gb = mem.ullTotalPhys / (1024 ** 3)
-                avail_gb = mem.ullAvailPhys / (1024 ** 3)
-                used_gb = total_gb - avail_gb
-                return {
-                    "total_gb": round(total_gb, 2),
-                    "avail_gb": round(avail_gb, 2),
-                    "used_gb": round(used_gb, 2),
-                    "load_percent": float(mem.dwMemoryLoad)
-                }
+            if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(mem)):
+                return None
+
+            total_gb = mem.ullTotalPhys / (1024 ** 3)
+            avail_gb = mem.ullAvailPhys / (1024 ** 3)
+            load_percent = float(mem.dwMemoryLoad)
+
+            if not (
+                self._is_valid_number(total_gb, 0.01, None)
+                and self._is_valid_number(avail_gb, 0.0, total_gb + 0.01)
+                and self._is_valid_number(load_percent, 0.0, 100.0)
+            ):
+                return None
+
+            used_gb = max(0.0, total_gb - avail_gb)
+            return {
+                "total_gb": round(total_gb, 2),
+                "avail_gb": round(avail_gb, 2),
+                "used_gb": round(used_gb, 2),
+                "load_percent": load_percent,
+            }
         except Exception:
-            pass
-        return {"total_gb": 16.0, "avail_gb": 8.0, "used_gb": 8.0, "load_percent": 50.0}
+            return None
 
     def _filetime_to_int(self, ft: _FILETIME) -> int:
         return (ft.dwHighDateTime << 32) + ft.dwLowDateTime
 
-    def _get_system_cpu(self) -> float:
-        """Query system CPU usage using GetSystemTimes with low delta."""
+    def _get_system_cpu(self) -> Optional[float]:
+        """
+        Query system CPU usage using GetSystemTimes delta.
+        Returns None when telemetry fails or when no valid baseline sample exists yet.
+        """
         try:
             idle_time = _FILETIME()
             kernel_time = _FILETIME()
@@ -213,40 +277,68 @@ class ResourceManager:
                 ctypes.byref(user_time)
             )
             if not success:
-                return 0.0
+                return None
 
             idle = self._filetime_to_int(idle_time)
             kernel = self._filetime_to_int(kernel_time)
             user = self._filetime_to_int(user_time)
 
-            if self._last_system_times is not None:
-                last_idle, last_kernel, last_user = self._last_system_times
-                idle_delta = idle - last_idle
-                kernel_delta = kernel - last_kernel
-                user_delta = user - last_user
-                total_sys = kernel_delta + user_delta
+            if idle < 0 or kernel < 0 or user < 0:
+                return None
 
-                if total_sys > 0:
-                    cpu_percent = ((total_sys - idle_delta) / total_sys) * 100.0
-                    self._last_system_times = (idle, kernel, user)
-                    return max(0.0, min(100.0, round(cpu_percent, 1)))
+            if self._last_system_times is None:
+                # Store initial baseline without fabricating 0.0%
+                self._last_system_times = (idle, kernel, user)
+                return None
 
+            last_idle, last_kernel, last_user = self._last_system_times
+            idle_delta = idle - last_idle
+            kernel_delta = kernel - last_kernel
+            user_delta = user - last_user
+            total_sys = kernel_delta + user_delta
+
+            if total_sys <= 0 or idle_delta < 0 or idle_delta > total_sys:
+                self._last_system_times = (idle, kernel, user)
+                return None
+
+            cpu_percent = ((total_sys - idle_delta) / total_sys) * 100.0
             self._last_system_times = (idle, kernel, user)
-            return 0.0
+            if not self._is_valid_number(cpu_percent, 0.0, 100.0):
+                return None
+            return max(0.0, min(100.0, round(cpu_percent, 1)))
         except Exception:
-            return 0.0
+            return None
 
     def sample_metrics(self) -> Dict[str, Any]:
-        """Perform an instant low-frequency sample of system resources."""
+        """Perform an instant low-frequency sample of system resources; fail closed when unavailable."""
         ram = self._get_ram_info()
         cpu = self._get_system_cpu()
 
-        # Determine health status using effective (strictest) limits
-        status = "normal"
-        can_start_heavy = True
-
         effective_ram = self.effective_min_ram
         effective_cpu = self.effective_max_cpu
+        telemetry_available = (ram is not None) and (cpu is not None)
+
+        if not telemetry_available:
+            metrics = {
+                "cpu_percent": cpu,
+                "ram_used_gb": ram["used_gb"] if ram is not None else None,
+                "ram_total_gb": ram["total_gb"] if ram is not None else None,
+                "ram_available_gb": ram["avail_gb"] if ram is not None else None,
+                "ram_load_percent": ram["load_percent"] if ram is not None else None,
+                "status": "constrained",
+                "active_tasks_count": len(self.active_workers),
+                "can_start_heavy_task": False,
+                "antigravity_priority_active": True,
+                "telemetry_available": False,
+                "min_ram_headroom_gb": effective_ram,
+                "max_cpu_threshold_percent": effective_cpu,
+                "timestamp": time.time()
+            }
+            self._last_metrics = metrics
+            return metrics
+
+        status = "normal"
+        can_start_heavy = True
 
         if ram["avail_gb"] < effective_ram or cpu > effective_cpu:
             status = "constrained"
@@ -266,6 +358,7 @@ class ResourceManager:
             "active_tasks_count": len(self.active_workers),
             "can_start_heavy_task": can_start_heavy and len(self.active_workers) < self.max_concurrent_tasks,
             "antigravity_priority_active": True,
+            "telemetry_available": True,
             "min_ram_headroom_gb": effective_ram,
             "max_cpu_threshold_percent": effective_cpu,
             "timestamp": time.time()

@@ -76,7 +76,8 @@ class BaseAIProvider(ABC):
         messages: List[Dict[str, str]],
         model_name: Optional[str] = None,
         temperature: float = 0.7,
-        max_tokens: int = 1024
+        max_tokens: int = 1024,
+        is_explicit_confirmation: bool = False
     ) -> Dict[str, Any]:
         """Generate a complete text response."""
         pass
@@ -85,7 +86,8 @@ class BaseAIProvider(ABC):
     async def stream_response(
         self,
         messages: List[Dict[str, str]],
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
+        is_explicit_confirmation: bool = False
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Stream generated token dictionaries incrementally."""
         pass

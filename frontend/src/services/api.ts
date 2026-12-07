@@ -127,11 +127,35 @@ export const api = {
 
   ai: {
     getStatus: () => safeFetch<any>(`${API_BASE}/ai/status`),
-    chat: (messages: { role: string; content: string }[], modelName?: string) =>
+    getCatalog: () => safeFetch<any>(`${API_BASE}/ai/catalog`),
+    switchModel: async (modelName: string, isExplicitConfirmation: boolean = false) => {
+      const res = await fetch(`${API_BASE}/ai/switch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          model_name: modelName,
+          is_explicit_confirmation: isExplicitConfirmation
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(data.detail || `HTTP ${res.status}: Switch failed`);
+      }
+      return data;
+    },
+    chat: (
+      messages: { role: string; content: string }[],
+      modelName?: string,
+      isExplicitConfirmation: boolean = false
+    ) =>
       safeFetch<any>(`${API_BASE}/ai/chat`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages, model_name: modelName })
+        body: JSON.stringify({
+          messages,
+          model_name: modelName,
+          is_explicit_confirmation: isExplicitConfirmation
+        })
       }),
     streamChat: async (
       messages: { role: string; content: string }[],
@@ -139,18 +163,25 @@ export const api = {
         token: string;
         done: boolean;
         model?: string;
+        role?: string;
         provider?: string;
+        is_mock?: boolean;
         error?: string;
         tokens_per_second?: number;
         eval_count?: number;
       }) => void,
       modelName: string = 'gemma3:1b',
-      signal?: AbortSignal
+      signal?: AbortSignal,
+      isExplicitConfirmation: boolean = false
     ): Promise<void> => {
       const response = await fetch(`${API_BASE}/ai/stream`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ messages, model_name: modelName }),
+        body: JSON.stringify({
+          messages,
+          model_name: modelName,
+          is_explicit_confirmation: isExplicitConfirmation
+        }),
         signal
       });
 

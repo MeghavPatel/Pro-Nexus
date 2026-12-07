@@ -84,3 +84,33 @@ export interface ResourceLimits {
 }
 
 export type CompanionEyeState = 'idle' | 'blink' | 'look_left' | 'look_right' | 'listening' | 'processing' | 'happy';
+
+export interface AIModelCatalogItem {
+  name: string;
+  display_name: string;
+  role: string;
+  role_label: string;
+  is_chat_allowed: boolean;
+  requires_confirmation: boolean;
+  min_ram_gb: number;
+  is_experimental: boolean;
+  warning_message?: string | null;
+  is_installed: boolean;
+  size_gb?: number | null;
+  parameter_size?: string;
+  is_resident: boolean;
+  is_loaded: boolean;
+  ownership?: 'nexus_managed' | 'external_unowned' | null;
+  is_selected: boolean;
+  provider: string;
+  is_mock: boolean;
+}
+
+export interface AIModelCatalogResponse {
+  ollama_available: boolean;
+  selected_model: string;
+  nexus_managed_model: string | null;
+  is_generating: boolean;
+  active_generation_model: string | null;
+  models: AIModelCatalogItem[];
+}

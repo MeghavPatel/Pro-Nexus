@@ -7,7 +7,7 @@ The NEXUS backend exposes a REST and Server-Sent Events (SSE) API on `http://127
 ## 1. AI Provider Endpoints (`/api/ai`)
 
 ### `GET /api/ai/status`
-Returns live provider resolution status, Ollama reachability, and fallback notices.
+Returns live provider resolution status, Ollama reachability, fallback notices, and active generation lock state.
 - **Response `200 OK`:**
   ```json
   {
@@ -18,8 +18,11 @@ Returns live provider resolution status, Ollama reachability, and fallback notic
     "ollama_version": "0.40.3",
     "ollama_endpoint": "http://127.0.0.1:11434",
     "is_mock_fallback": false,
+    "is_generating": false,
+    "active_generation_provider": null,
+    "active_generation_model": null,
     "fallback_notice": null,
-    "phase": "2.3-streaming"
+    "phase": "2.4-multimodel"
   }
   ```
 
@@ -43,8 +46,43 @@ Discovers installed local models from Ollama `/api/tags` and maps NEXUS architec
   ]
   ```
 
+### `GET /api/ai/catalog`
+Returns the full NEXUS model role catalog merging allowlist rules (`MODEL_REGISTRY`), Ollama installation status (`/api/tags`), active residency (`/api/ps`), ownership (`nexus_managed` vs `external_unowned`), confirmation requirements, and active generation lock state.
+- **Response `200 OK`:**
+  ```json
+  {
+    "ollama_available": true,
+    "residency_verified": true,
+    "residency_error": null,
+    "selected_model": "gemma3:1b",
+    "nexus_managed_model": null,
+    "is_generating": false,
+    "active_generation_model": null,
+    "models": []
+  }
+  ```
+
+### `POST /api/ai/mode`
+Switches provider resolution mode between `"auto"`, `"ollama"`, and `"mock"`.
+- Returns `400 Bad Request` for invalid modes and `409 Conflict` if a generation or model operation currently holds `SharedGenerationCoordinator`.
+
+### `POST /api/ai/switch`
+Validates and switches the active selected chat model under the shared concurrency lock.
+- Enforces chat allowlist (`400 Bad Request`), Phi-4 explicit confirmation (`403 Forbidden`), resource admission limits (`429 Too Many Requests`), local installation without auto-download (`404 Not Found`), and active generation/ownership lock (`409 Conflict`).
+- **Request Body:**
+  ```json
+  {
+    "model_name": "qwen2.5-coder:1.5b",
+    "is_explicit_confirmation": false
+  }
+  ```
+
+### `POST /api/ai/unload`
+Unloads a verified NEXUS-managed model when idle; never unloads externally owned models.
+- Returns `409 Conflict` while `SharedGenerationCoordinator` reports an active generation.
+
 ### `POST /api/ai/stream`
-Progressive Server-Sent Events (SSE) token streaming endpoint. Evaluates resource admission before initiating inference.
+Progressive Server-Sent Events (SSE) token streaming endpoint. Evaluates backend model allowlist, explicit confirmation, and resource admission before initiating inference.
 - **Request Body:**
   ```json
   {
@@ -52,7 +90,8 @@ Progressive Server-Sent Events (SSE) token streaming endpoint. Evaluates resourc
       {"role": "user", "content": "What is 2 + 2?"}
     ],
     "model_name": "gemma3:1b",
-    "temperature": 0.7
+    "temperature": 0.7,
+    "is_explicit_confirmation": false
   }
   ```
 - **SSE Stream Output:**

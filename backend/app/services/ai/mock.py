@@ -1,16 +1,28 @@
 """
-Deterministic Mock AI Provider for NEXUS Phase 1.
-Provides simulated model catalog, hardware diagnostics, and responses
-without model weights, downloads, or background GPU/CPU burn.
+Deterministic Mock AI Provider for NEXUS.
+Provides simulated model catalog, hardware diagnostics, concurrency lock enforcement,
+role-based responses, and streaming compatibility when local Ollama is offline.
+All simulated outputs are clearly labeled as mock responses.
 """
 import asyncio
 from typing import Dict, List, Any, Optional, AsyncGenerator
 from app.services.ai.base import BaseAIProvider, AIModelInfo
+from app.services.ai.coordinator import SharedGenerationCoordinator
+from app.services.ai.registry import (
+    DEFAULT_CHAT_MODEL,
+    MODEL_REGISTRY,
+    validate_chat_model,
+    inject_system_prompt,
+)
 
 
 class MockAIProvider(BaseAIProvider):
-    def __init__(self):
+    def __init__(self, coordinator: Optional[SharedGenerationCoordinator] = None):
         self._loaded_model: Optional[str] = None
+        self._selected_model: str = DEFAULT_CHAT_MODEL
+        self._coordinator = coordinator or SharedGenerationCoordinator()
+        self._generation_lock = self._coordinator.lock
+
         self._available_models = [
             AIModelInfo("gemma3:1b", size_gb=0.77, context_window=8192, family="gemma", role="default_assistant"),
             AIModelInfo("qwen2.5-coder:1.5b", size_gb=0.94, context_window=16384, family="qwen", role="coding_assistant"),
@@ -25,11 +37,47 @@ class MockAIProvider(BaseAIProvider):
 
     @property
     def display_name(self) -> str:
-        return "Phase 1 Simulation Provider (Single-Residence & Antigravity Priority Enforced)"
+        return "NEXUS Simulation Provider (Ollama Offline Fallback)"
 
     @property
     def loaded_model(self) -> Optional[str]:
         return self._loaded_model
+
+    @property
+    def selected_model(self) -> str:
+        return self._selected_model
+
+    @property
+    def _is_generating(self) -> bool:
+        return self._coordinator.is_locked
+
+    @_is_generating.setter
+    def _is_generating(self, value: bool) -> None:
+        self._coordinator._is_active = bool(value)
+        if value and not self._coordinator._active_provider_id:
+            self._coordinator._active_provider_id = self.provider_id
+
+    @property
+    def _active_generation_model(self) -> Optional[str]:
+        return self._coordinator.active_model
+
+    @_active_generation_model.setter
+    def _active_generation_model(self, value: Optional[str]) -> None:
+        self._coordinator._active_model = value
+
+    @property
+    def is_generating(self) -> bool:
+        return self._coordinator.is_locked
+
+    @property
+    def active_generation_model(self) -> Optional[str]:
+        return self._coordinator.active_model
+
+    async def _acquire_generation_lock(self, target_model: str) -> None:
+        await self._coordinator.acquire(self.provider_id, target_model)
+
+    def _release_generation_lock(self) -> None:
+        self._coordinator.release()
 
     async def is_available(self) -> bool:
         return True
@@ -50,109 +98,200 @@ class MockAIProvider(BaseAIProvider):
         }
 
     async def list_models(self) -> List[Dict[str, Any]]:
-        models = [m.to_dict() for m in self._available_models]
-        for m in models:
-            m["is_loaded"] = (m["name"] == self._loaded_model)
-            m["status"] = "ready_in_mock_cache"
+        models = []
+        for m in self._available_models:
+            d = m.to_dict()
+            spec = MODEL_REGISTRY.get(m.name)
+            d["display_name"] = spec.display_name if spec else m.name
+            d["role_label"] = spec.role_label if spec else "Unassigned"
+            d["is_loaded"] = (m.name == self._loaded_model)
+            d["is_installed"] = True
+            d["is_resident"] = (m.name == self._loaded_model)
+            d["is_chat_allowed"] = spec.is_chat_allowed if spec else False
+            d["requires_confirmation"] = spec.requires_confirmation if spec else False
+            d["min_ram_gb"] = spec.min_ram_gb if spec else 2.0
+            d["is_experimental"] = spec.is_experimental if spec else False
+            d["warning_message"] = spec.warning_message if spec else None
+            d["is_mock"] = True
+            d["provider"] = "mock"
+            d["status"] = "ready_in_mock_cache"
+            models.append(d)
         return models
 
+    async def get_catalog_status(self) -> Dict[str, Any]:
+        """Return full simulated model catalog when Ollama is offline."""
+        models = await self.list_models()
+        for m in models:
+            m["is_selected"] = (m["name"] == self._selected_model)
+            m["ownership"] = "nexus_managed" if m["name"] == self._loaded_model else None
+        return {
+            "ollama_available": False,
+            "selected_model": self._selected_model,
+            "nexus_managed_model": self._loaded_model,
+            "is_generating": self._is_generating,
+            "active_generation_model": self._active_generation_model,
+            "models": models,
+        }
+
     async def load_model(self, model_name: str, is_explicit_confirmation: bool = False) -> Dict[str, Any]:
-        # Enforce Phi-4-mini restriction
-        if "phi4-mini" in model_name and not is_explicit_confirmation:
+        try:
+            spec = validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        except ValueError as exc:
             return {
                 "success": False,
-                "error": "Phi-4-mini is restricted to explicit use only. Requires user confirmation before loading.",
+                "error": str(exc),
                 "loaded_model": self._loaded_model
             }
 
-        # Enforce single chat model residence: unload any prior model before loading new one
-        if self._loaded_model and self._loaded_model != model_name:
-            prior = self._loaded_model
-            self._loaded_model = None
+        await self._acquire_generation_lock(spec.tag)
+        try:
+            if self._loaded_model and self._loaded_model != spec.tag:
+                self._loaded_model = None
 
-        self._loaded_model = model_name
-        return {
-            "success": True,
-            "loaded_model": self._loaded_model,
-            "single_residence_guaranteed": True
-        }
+            self._loaded_model = spec.tag
+            self._selected_model = spec.tag
+            return {
+                "success": True,
+                "loaded_model": self._loaded_model,
+                "single_residence_guaranteed": True
+            }
+        finally:
+            self._release_generation_lock()
 
     async def unload_model(self, model_name: str) -> bool:
         if self._loaded_model == model_name:
             self._loaded_model = None
         return True
 
+    async def switch_model(
+        self,
+        model_name: str,
+        is_explicit_confirmation: bool = False
+    ) -> Dict[str, Any]:
+        spec = validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        await self._acquire_generation_lock(spec.tag)
+        try:
+            if self._loaded_model and self._loaded_model != spec.tag:
+                self._loaded_model = None
+            self._loaded_model = spec.tag
+            self._selected_model = spec.tag
+            return {
+                "success": True,
+                "selected_model": spec.tag,
+                "display_name": spec.display_name,
+                "role": spec.role,
+                "role_label": spec.role_label,
+                "is_resident": True,
+                "is_mock": True,
+            }
+        finally:
+            self._release_generation_lock()
+
+    def _build_mock_reply(self, messages: List[Dict[str, str]], model_tag: str, role: str) -> str:
+        user_msg = messages[-1].get("content", "") if messages else ""
+        lower = user_msg.lower()
+
+        if "ecommerce" in lower or "store" in lower:
+            return (
+                "[Mock Simulation — Ollama Offline] Welcome to NEXUS Project Discovery. "
+                "I've detected that you're aiming to build an e-commerce platform. "
+                "Clarifying platforms, catalog size, payment gateways, and authentication is staged in your workspace."
+            )
+
+        if role == "coding_assistant":
+            return (
+                f"[Mock Simulation — {model_tag} Coding Assistant] Ollama is currently offline.\n"
+                f"Simulated coding guidance for: '{user_msg}'.\n"
+                "When Ollama is active locally, Qwen 2.5 Coder 1.5B will stream live code generation here."
+            )
+
+        if role == "restricted_reasoning":
+            return (
+                f"[Mock Simulation — {model_tag} Restricted Reasoning] Ollama is currently offline.\n"
+                f"Simulated structured reasoning preview for: '{user_msg}'."
+            )
+
+        if "help" in lower or "what can you do" in lower or "what is nexus" in lower:
+            return (
+                "[Mock Simulation — Ollama Offline] I am NEXUS, your local-first personal AI operating system workspace. "
+                "Current protections enforce >= 2.0 GB free RAM, <= 80% CPU admission, single-model residence, "
+                "and strict process ownership isolation."
+            )
+
+        return (
+            f"[Mock Simulation — {model_tag}] Ollama is offline. Captured input: '{user_msg}'. "
+            "Start local Ollama on 127.0.0.1:11434 to run live local inference."
+        )
+
     async def generate_response(
         self,
         messages: List[Dict[str, str]],
         model_name: Optional[str] = None,
         temperature: float = 0.7,
-        max_tokens: int = 1024
+        max_tokens: int = 1024,
+        is_explicit_confirmation: bool = False
     ) -> Dict[str, Any]:
-        user_msg = messages[-1].get("content", "") if messages else ""
+        spec = validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        await self._acquire_generation_lock(spec.tag)
+        try:
+            _ = inject_system_prompt(messages, spec)
+            self._loaded_model = spec.tag
+            self._selected_model = spec.tag
+            user_msg = messages[-1].get("content", "") if messages else ""
+            reply = self._build_mock_reply(messages, spec.tag, spec.role)
 
-        # Deterministic intelligent mock responses
-        if "ecommerce" in user_msg.lower() or "store" in user_msg.lower():
-            reply = (
-                "Welcome to NEXUS Project Discovery. I've detected that you're aiming to build an e-commerce platform. "
-                "Before writing code or choosing templates, we need to clarify essential constraints such as "
-                "target platforms (Web vs. Mobile), catalog size, payment gateways, and authentication requirements. "
-                "I have prepared an adaptive discovery session in your Central Workspace."
-            )
-        elif "help" in user_msg.lower() or "what can you do" in user_msg.lower():
-            reply = (
-                "I am NEXUS, your local-first personal AI operating system workspace. "
-                "In this Phase 1 foundation, I provide:\n"
-                "• Modular Project Management & Specification\n"
-                "• Adaptive Requirement Discovery\n"
-                "• Multi-tier Memory & Preference Isolation\n"
-                "• Real-time Low-Impact Hardware Resource Protection\n"
-                "• Dynamic Island companion interactions"
-            )
-        else:
-            reply = (
-                f"NEXUS Phase 1 simulated response: I have captured your thought: '{user_msg}'. "
-                "This action is staged in memory. In Phase 2, local AI engines (such as Ollama or llama.cpp) "
-                "will run directly on your hardware without cloud telemetry."
-            )
-
-        return {
-            "provider": self.provider_id,
-            "model": model_name or "mock-llama3.2-1b",
-            "reply": reply,
-            "usage": {
-                "prompt_tokens": len(user_msg.split()),
-                "completion_tokens": len(reply.split()),
-                "total_tokens": len(user_msg.split()) + len(reply.split())
+            return {
+                "provider": self.provider_id,
+                "model": spec.tag,
+                "role": spec.role,
+                "reply": reply,
+                "is_mock_response": True,
+                "usage": {
+                    "prompt_tokens": len(user_msg.split()),
+                    "completion_tokens": len(reply.split()),
+                    "total_tokens": len(user_msg.split()) + len(reply.split())
+                }
             }
-        }
+        finally:
+            self._release_generation_lock()
 
     async def stream_response(
         self,
         messages: List[Dict[str, str]],
-        model_name: Optional[str] = None
+        model_name: Optional[str] = None,
+        is_explicit_confirmation: bool = False
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        res = await self.generate_response(messages, model_name)
-        words = res["reply"].split(" ")
-        for i, w in enumerate(words):
-            token_str = w if i == len(words) - 1 else w + " "
-            yield {
-                "token": token_str,
-                "done": False,
-                "model": model_name or "mock-llama3.2-1b",
-                "provider": "mock",
-                "is_mock": True
-            }
-            await asyncio.sleep(0.02)
+        spec = validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        await self._acquire_generation_lock(spec.tag)
+        try:
+            _ = inject_system_prompt(messages, spec)
+            self._loaded_model = spec.tag
+            self._selected_model = spec.tag
+            reply = self._build_mock_reply(messages, spec.tag, spec.role)
+            words = reply.split(" ")
 
-        # Final completion event
-        yield {
-            "token": "",
-            "done": True,
-            "model": model_name or "mock-llama3.2-1b",
-            "provider": "mock",
-            "is_mock": True,
-            "eval_count": len(words),
-            "eval_duration_ms": int(len(words) * 20),
-            "tokens_per_second": 50.0
-        }
+            for i, w in enumerate(words):
+                token_str = w if i == len(words) - 1 else w + " "
+                yield {
+                    "token": token_str,
+                    "done": False,
+                    "model": spec.tag,
+                    "role": spec.role,
+                    "provider": "mock",
+                    "is_mock": True
+                }
+                await asyncio.sleep(0.015)
+
+            yield {
+                "token": "",
+                "done": True,
+                "model": spec.tag,
+                "role": spec.role,
+                "provider": "mock",
+                "is_mock": True,
+                "eval_count": len(words),
+                "eval_duration_ms": len(words) * 15.0,
+                "tokens_per_second": 45.0
+            }
+        finally:
+            self._release_generation_lock()
