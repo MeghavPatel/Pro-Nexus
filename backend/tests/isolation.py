@@ -10,16 +10,30 @@ import sqlite3
 import tempfile
 from contextlib import closing
 from pathlib import Path
-from typing import Any, List, Optional
+from typing import Any, Dict, List, Optional
 from unittest.mock import patch
 
-from tests import ensure_session_test_db  # Ensures NEXUS_DB_PATH is isolated before app imports
+from starlette.testclient import TestClient
+from tests import ensure_session_test_db  # Ensures NEXUS_DB_PATH & test env are set before app imports
 
 ensure_session_test_db()
 
 
 def production_db_path() -> Path:
     return (Path(__file__).resolve().parent.parent / "data" / "nexus.db").resolve()
+
+
+def get_test_session_token() -> str:
+    return os.environ["NEXUS_SESSION_TOKEN"]
+
+
+def create_test_client(app: Any, authenticated: bool = True, extra_headers: Optional[Dict[str, str]] = None) -> TestClient:
+    headers: Dict[str, str] = {}
+    if authenticated:
+        headers["X-NEXUS-Token"] = get_test_session_token()
+    if extra_headers:
+        headers.update(extra_headers)
+    return TestClient(app, headers=headers)
 
 
 class IsolatedNexusDB:

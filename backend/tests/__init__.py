@@ -1,14 +1,19 @@
 """
 Package-level test bootstrap for NEXUS backend tests.
 
-Ensures `NEXUS_DB_PATH` points to a temporary session SQLite database BEFORE any
-`app.*` module or singleton (such as ResourceManager) is imported during test discovery
-or package imports, guaranteeing `backend/data/nexus.db` is never touched.
+Ensures `NEXUS_DB_PATH` points to a temporary session SQLite database, enables
+explicit `NEXUS_TESTING=1`, and sets an ephemeral per-run `NEXUS_SESSION_TOKEN`
+BEFORE any `app.*` module or singleton is imported.
 """
 import atexit
 import os
+import secrets
 import tempfile
 from pathlib import Path
+
+os.environ["NEXUS_TESTING"] = "1"
+if not os.environ.get("NEXUS_SESSION_TOKEN", "").strip():
+    os.environ["NEXUS_SESSION_TOKEN"] = secrets.token_hex(32)
 
 _PRODUCTION_DB_PATH = (
     Path(__file__).resolve().parent.parent / "data" / "nexus.db"

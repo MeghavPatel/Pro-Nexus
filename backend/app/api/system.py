@@ -17,7 +17,6 @@ def health_check():
         "status": "healthy",
         "service": "NEXUS Core Backend",
         "version": "1.0.0-phase1",
-        "pid": os.getpid()
     }
 
 

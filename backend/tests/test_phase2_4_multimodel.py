@@ -26,8 +26,7 @@ from unittest.mock import patch, MagicMock, AsyncMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from tests.isolation import IsolatedNexusDB
-from starlette.testclient import TestClient
+from tests.isolation import IsolatedNexusDB, create_test_client
 from app.main import app
 from app.services.ai.registry import (
     DEFAULT_CHAT_MODEL,
@@ -57,7 +56,7 @@ class TestPhase24MultiModel(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._db_isolation = IsolatedNexusDB().enter()
-        cls.client = TestClient(app)
+        cls.client = create_test_client(app)
         cls.factory = AIProviderFactory.get_instance()
         cls.resource_mgr = ResourceManager.get_instance()
 
@@ -427,7 +426,7 @@ class TestPhase24MultiModel(unittest.TestCase):
     def test_14_shutdown_unloads_only_nexus_model_never_kills_ollama(self):
         """Application shutdown unloads NEXUS-owned model cleanly without killing external Ollama."""
         with patch("os.kill") as mock_os_kill:
-            res = self.client.post("/api/system/shutdown")
+            res = self.client.post("/api/system/shutdown", headers={"X-NEXUS-Confirm": "shutdown"})
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.json()["status"], "shutting_down")
             self.assertIn("external services preserved", res.json()["message"])

@@ -20,8 +20,7 @@ from unittest.mock import patch, MagicMock, AsyncMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from tests.isolation import IsolatedNexusDB
-from starlette.testclient import TestClient
+from tests.isolation import IsolatedNexusDB, create_test_client
 from app.main import app
 from app.services.ai.ollama import OllamaAIProvider, PHASE_2_3_ALLOWED_MODEL
 from app.services.ai.factory import AIProviderFactory
@@ -43,7 +42,7 @@ class TestPhase23Streaming(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._db_isolation = IsolatedNexusDB().enter()
-        cls.client = TestClient(app)
+        cls.client = create_test_client(app)
         cls.factory = AIProviderFactory.get_instance()
         cls.resource_mgr = ResourceManager.get_instance()
 

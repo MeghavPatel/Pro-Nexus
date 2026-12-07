@@ -10,8 +10,7 @@ import asyncio
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from tests.isolation import IsolatedNexusDB
-from starlette.testclient import TestClient
+from tests.isolation import IsolatedNexusDB, create_test_client
 from app.main import app
 from app.core.config import HARD_MAX_CPU_PERCENT, HARD_MIN_AVAILABLE_RAM_GB
 from app.services.resource_mgr import ResourceManager
@@ -23,7 +22,7 @@ class TestPhase17Consistency(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._db_isolation = IsolatedNexusDB().enter()
-        cls.client = TestClient(app)
+        cls.client = create_test_client(app)
 
     @classmethod
     def tearDownClass(cls):
@@ -41,7 +40,7 @@ class TestPhase17Consistency(unittest.TestCase):
             self.assertEqual(provider.loaded_model, "gemma3:1b")
 
             # 2. Trigger clean shutdown endpoint
-            res = self.client.post("/api/system/shutdown")
+            res = self.client.post("/api/system/shutdown", headers={"X-NEXUS-Confirm": "shutdown"})
             self.assertEqual(res.status_code, 200)
             self.assertEqual(res.json()["status"], "shutting_down")
             self.assertIn("external services preserved", res.json()["message"])

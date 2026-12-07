@@ -4,6 +4,13 @@ Main FastAPI entrypoint for NEXUS.
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from contextlib import asynccontextmanager
+from app.core.security import (
+    ALLOWED_CORS_HEADERS,
+    ALLOWED_CORS_METHODS,
+    ALLOWED_CORS_ORIGINS,
+    HostValidationMiddleware,
+    SessionAuthMiddleware,
+)
 from app.db.database import init_db
 from app.services.resource_mgr import ResourceManager
 from app.api.system import router as system_router
@@ -32,14 +39,17 @@ app = FastAPI(
     lifespan=lifespan
 )
 
-# Enable CORS for local desktop and webview clients
+# Middleware stack (Starlette applies add_middleware in LIFO order):
+# Outermost HostValidation -> Middle CORSMiddleware -> Innermost SessionAuthMiddleware
+app.add_middleware(SessionAuthMiddleware)
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
+    allow_origins=ALLOWED_CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=ALLOWED_CORS_METHODS,
+    allow_headers=ALLOWED_CORS_HEADERS,
 )
+app.add_middleware(HostValidationMiddleware)
 
 app.include_router(system_router)
 app.include_router(resources_router)

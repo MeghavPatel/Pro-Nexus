@@ -12,8 +12,7 @@ from typing import Dict, Any
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from tests.isolation import IsolatedNexusDB
-from starlette.testclient import TestClient
+from tests.isolation import IsolatedNexusDB, create_test_client
 from app.main import app
 from app.db.database import init_db, set_setting, get_setting
 from app.services.resource_mgr import ResourceManager
@@ -26,7 +25,7 @@ class TestPhase16MaintenanceFixes(unittest.TestCase):
     def setUpClass(cls):
         cls._db_isolation = IsolatedNexusDB().enter()
         init_db()
-        cls.client = TestClient(app)
+        cls.client = create_test_client(app)
 
     @classmethod
     def tearDownClass(cls):

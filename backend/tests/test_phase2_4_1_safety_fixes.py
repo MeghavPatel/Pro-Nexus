@@ -17,8 +17,7 @@ from unittest.mock import patch, MagicMock, AsyncMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from tests.isolation import IsolatedNexusDB
-from starlette.testclient import TestClient
+from tests.isolation import IsolatedNexusDB, create_test_client
 from app.main import app
 from app.services.resource_mgr import ResourceManager
 from app.services.ai.ollama import OllamaAIProvider, OwnershipInspectionError
@@ -30,7 +29,7 @@ class TestPhase241SafetyFixes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._db_isolation = IsolatedNexusDB().enter()
-        cls.client = TestClient(app)
+        cls.client = create_test_client(app)
         cls.factory = AIProviderFactory.get_instance()
         cls.resource_mgr = ResourceManager.get_instance()
 
@@ -298,7 +297,7 @@ class TestPhase241SafetyFixes(unittest.TestCase):
                 # 3. Shutdown must unload qwen2.5-coder:1.5b (the actual active NEXUS model)
                 with patch.object(ollama_p, "unload_model", new_callable=AsyncMock, return_value=True) as mock_unload_shutdown:
                     with patch("os.kill"):
-                        res = self.client.post("/api/system/shutdown")
+                        res = self.client.post("/api/system/shutdown", headers={"X-NEXUS-Confirm": "shutdown"})
                         self.assertEqual(res.status_code, 200)
                         mock_unload_shutdown.assert_called_once_with("qwen2.5-coder:1.5b")
 

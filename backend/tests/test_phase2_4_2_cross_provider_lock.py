@@ -21,8 +21,7 @@ from unittest.mock import patch, MagicMock, AsyncMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
-from tests.isolation import IsolatedNexusDB
-from starlette.testclient import TestClient
+from tests.isolation import IsolatedNexusDB, create_test_client
 from app.main import app
 from app.services.ai.factory import AIProviderFactory
 from app.services.resource_mgr import ResourceManager
@@ -45,7 +44,7 @@ class TestPhase242CrossProviderConcurrency(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
         cls._db_isolation = IsolatedNexusDB().enter()
-        cls.client = TestClient(app)
+        cls.client = create_test_client(app)
 
     @classmethod
     def tearDownClass(cls):
