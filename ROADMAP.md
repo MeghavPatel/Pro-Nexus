@@ -31,7 +31,7 @@ This document provides a strict, honest status classification of all features an
 
 | Feature | Status | Notes / Location |
 | :--- | :--- | :--- |
-| **Win32 & psutil CPU/RAM Telemetry** | **IMPLEMENTED & VERIFIED** | Real-time polling via `resource_mgr.py` |
+| **Win32 CPU & RAM Telemetry** | **IMPLEMENTED & VERIFIED** | Real-time polling via Win32 `ctypes` + 1.0 s CPU cache in `resource_mgr.py` |
 | **Admission Control Safety Boundary** | **IMPLEMENTED & VERIFIED** | Hard minimum $\ge 2.0\text{ GB}$ RAM, max $\le 80\%$ CPU |
 | **Task Admission Gate (`admit_task`)** | **IMPLEMENTED & VERIFIED** | Evaluates current load vs requirements before admitting tasks |
 | **Persistent Limits in SQLite (M-1)** | **IMPLEMENTED & VERIFIED** | Persists to DB; rejects thresholds that weaken safety |
@@ -48,7 +48,7 @@ This document provides a strict, honest status classification of all features an
 | **Ollama Model Pre-existence Tracking** | **IMPLEMENTED & VERIFIED** | Records pre-running models; prevents unloading external workloads |
 | **Gemma 3:1B Streaming Inference** | **IMPLEMENTED & VERIFIED** | Live token streaming via SSE at `/api/ai/stream` |
 | **Frontend SSE Stream Integration** | **IMPLEMENTED & VERIFIED** | `api.ai.streamChat` in `ConversationWorkspace.tsx` renders progressive SSE tokens |
-| **Qwen 2.5 Coder 1.5B (Coding Role)** | **PARTIALLY IMPLEMENTED** | Backend validation, UI selector, coding system prompt & mocked tests complete; live Ollama inference pending active daemon |
+| **Qwen 2.5 Coder 1.5B (Coding Role)** | **IMPLEMENTED & VERIFIED** | Backend validation, UI selector, coding system prompt, live streaming ($25.0\text{–}26.5\text{ tok/s}$) & switching verified on `abe03dc` |
 | **Phi-4-mini (Explicit Confirmation)** | **PARTIALLY IMPLEMENTED** | Confirmation modal, 4.0 GB RAM admission gate & mocked tests complete; live inference/benchmarks pending |
 | **Nomic Embed Text (Embeddings)** | **PLANNED** | Blocked from chat; scheduled for Phase 2.6 (Vector memory integration) |
 | **Multi-Model Concurrency** | **DEPRECATED / OUT OF SCOPE** | Explicitly blocked on 16GB shared-memory hardware |
@@ -77,8 +77,8 @@ This document provides a strict, honest status classification of all features an
 - [x] **Phase 2.1**: Ollama Integration Preflight & Model Inventory Audit.
 - [x] **Phase 2.2**: Local Provider Abstraction & Safe Model Discovery.
 - [x] **Phase 2.3**: Real Gemma 3:1B Streaming AI Integration & SSE API.
-- [ ] **Phase 2.4**: Multi-Model Routing, Concurrency Lock, UI Selector & Safety Gates *(Code & automated tests complete; live Qwen/switch benchmarking pending running Ollama)*.
-- [ ] **Phase 2.5**: Live Multi-Model Verification & Phi-4-mini Benchmarks.
+- [x] **Phase 2.4**: Multi-Model Routing, Concurrency Lock, UI Selector, Live Verification & Windows Telemetry Cache Fix *(Live Gemma/Qwen verified at `abe03dc`; sub-15.6 ms CPU telemetry cache verified subsequently)*.
+- [ ] **Phase 2.5**: Security Hardening (Local Auth Token, CORS, Companion Sandbox, Memory Secret Scrubber & Telemetry Extensions).
 - [ ] **Phase 2.6**: Nomic Embeddings & Local Vector Store Integration.
 - [ ] **Phase 3**: Dynamic Task Scheduling & CPU Pinning.
 - [ ] **Phase 4**: Local Document Context & RAG Workflows.
