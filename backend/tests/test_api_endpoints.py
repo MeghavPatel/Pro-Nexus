@@ -5,19 +5,27 @@ Uses FastAPI TestClient to verify all REST endpoints in isolation.
 import unittest
 import sys
 import os
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from tests.isolation import IsolatedNexusDB
 from starlette.testclient import TestClient
 from app.main import app
 from app.db.database import init_db
+import app.api.ai_provider as api_ai_provider
 
 
 class TestAPIEndpoints(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._db_isolation = IsolatedNexusDB().enter()
         init_db()
         cls.client = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._db_isolation.exit()
 
     def test_root_and_health(self):
         res = self.client.get("/")
@@ -124,11 +132,12 @@ class TestAPIEndpoints(unittest.TestCase):
         self.assertEqual(models.status_code, 200)
         self.assertGreater(len(models.json()), 0)
 
-        # Chat
-        chat = self.client.post(
-            "/api/ai/chat",
-            json={"messages": [{"role": "user", "content": "What is NEXUS?"}]}
-        )
+        # Chat (deterministic admission check so test never flakes on host CPU spikes)
+        with patch.object(api_ai_provider.resource_mgr, "check_inference_admission", return_value=(True, None)):
+            chat = self.client.post(
+                "/api/ai/chat",
+                json={"messages": [{"role": "user", "content": "What is NEXUS?"}]}
+            )
         self.assertEqual(chat.status_code, 200)
         self.assertIn("NEXUS", chat.json()["reply"])
 

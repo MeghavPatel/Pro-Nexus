@@ -10,6 +10,7 @@ import asyncio
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from tests.isolation import IsolatedNexusDB
 from starlette.testclient import TestClient
 from app.main import app
 from app.core.config import HARD_MAX_CPU_PERCENT, HARD_MIN_AVAILABLE_RAM_GB
@@ -21,7 +22,12 @@ from app.db.database import set_setting, get_setting
 class TestPhase17Consistency(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._db_isolation = IsolatedNexusDB().enter()
         cls.client = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._db_isolation.exit()
 
     # -------------------------------------------------------------
     # ISSUE A: Process Ownership & Safe Model Unload Tests

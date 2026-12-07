@@ -12,6 +12,7 @@ from typing import Dict, Any
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from tests.isolation import IsolatedNexusDB
 from starlette.testclient import TestClient
 from app.main import app
 from app.db.database import init_db, set_setting, get_setting
@@ -23,8 +24,13 @@ from app.services.ai.mock import MockAIProvider
 class TestPhase16MaintenanceFixes(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._db_isolation = IsolatedNexusDB().enter()
         init_db()
         cls.client = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._db_isolation.exit()
 
     def test_m1_database_settings_crud(self):
         """Verify set_setting and get_setting behave safely and idempotently."""

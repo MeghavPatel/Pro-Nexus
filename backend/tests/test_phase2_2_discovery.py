@@ -18,6 +18,7 @@ from unittest.mock import patch, MagicMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from tests.isolation import IsolatedNexusDB
 from starlette.testclient import TestClient
 from app.main import app
 from app.services.ai.ollama import OllamaAIProvider, TAG_TO_ROLE_MAP
@@ -27,8 +28,13 @@ from app.services.ai.factory import AIProviderFactory
 class TestPhase22Discovery(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._db_isolation = IsolatedNexusDB().enter()
         cls.client = TestClient(app)
         cls.factory = AIProviderFactory.get_instance()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._db_isolation.exit()
 
     def test_security_localhost_endpoint_enforcement(self):
         """Verify OllamaAIProvider strictly enforces localhost and rejects remote endpoints."""

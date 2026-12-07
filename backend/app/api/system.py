@@ -33,6 +33,15 @@ def get_lifecycle_state():
     }
 
 
+def schedule_graceful_shutdown(delay_sec: float = 0.5) -> asyncio.Task:
+    """Schedule delayed self-SIGTERM so the HTTP shutdown response flushes cleanly."""
+    async def _delayed_kill():
+        await asyncio.sleep(delay_sec)
+        os.kill(os.getpid(), signal.SIGTERM)
+
+    return asyncio.create_task(_delayed_kill())
+
+
 @router.post("/shutdown")
 async def trigger_graceful_shutdown():
     """
@@ -48,11 +57,7 @@ async def trigger_graceful_shutdown():
         except Exception:
             pass
 
-    async def _delayed_kill():
-        await asyncio.sleep(0.5)
-        os.kill(os.getpid(), signal.SIGTERM)
-
-    asyncio.create_task(_delayed_kill())
+    schedule_graceful_shutdown(0.5)
     return {
         "status": "shutting_down",
         "message": "NEXUS Core is cleanly shutting down (external services preserved)"

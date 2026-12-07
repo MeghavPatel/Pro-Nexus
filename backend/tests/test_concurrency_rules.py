@@ -10,6 +10,9 @@ import asyncio
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from tests.isolation import ensure_session_test_db
+ensure_session_test_db()
+
 from app.services.ai.mock import MockAIProvider
 from app.services.resource_mgr import ResourceManager
 from app.core.config import (

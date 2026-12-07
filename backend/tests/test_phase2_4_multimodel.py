@@ -26,6 +26,7 @@ from unittest.mock import patch, MagicMock, AsyncMock
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from tests.isolation import IsolatedNexusDB
 from starlette.testclient import TestClient
 from app.main import app
 from app.services.ai.registry import (
@@ -55,9 +56,14 @@ class MockStreamContext:
 class TestPhase24MultiModel(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._db_isolation = IsolatedNexusDB().enter()
         cls.client = TestClient(app)
         cls.factory = AIProviderFactory.get_instance()
         cls.resource_mgr = ResourceManager.get_instance()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._db_isolation.exit()
 
     def setUp(self):
         self.factory.set_mode("auto")

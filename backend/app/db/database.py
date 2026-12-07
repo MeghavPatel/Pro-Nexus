@@ -1,20 +1,36 @@
 """
 SQLite Database manager with WAL mode and transaction safety for NEXUS.
 """
+import os
 import sqlite3
+from pathlib import Path
 from typing import Generator
 from contextlib import contextmanager
 from app.core.config import SQLITE_DB_PATH
 
 
+def get_db_path() -> Path:
+    """Resolve the active SQLite database path dynamically at connection time."""
+    override = os.environ.get("NEXUS_DB_PATH", "").strip()
+    if override:
+        return Path(override)
+    return SQLITE_DB_PATH
+
+
 def get_db_connection() -> sqlite3.Connection:
-    conn = sqlite3.connect(str(SQLITE_DB_PATH), check_same_thread=False)
-    conn.row_factory = sqlite3.Row
-    # Enable WAL mode for high concurrency and resilience on SSD
-    conn.execute("PRAGMA journal_mode = WAL;")
-    conn.execute("PRAGMA foreign_keys = ON;")
-    conn.execute("PRAGMA synchronous = NORMAL;")
-    return conn
+    db_path = get_db_path()
+    db_path.parent.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(str(db_path), check_same_thread=False)
+    try:
+        conn.row_factory = sqlite3.Row
+        # Enable WAL mode for high concurrency and resilience on SSD
+        conn.execute("PRAGMA journal_mode = WAL;")
+        conn.execute("PRAGMA foreign_keys = ON;")
+        conn.execute("PRAGMA synchronous = NORMAL;")
+        return conn
+    except Exception:
+        conn.close()
+        raise
 
 
 @contextmanager

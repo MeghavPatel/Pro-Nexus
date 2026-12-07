@@ -10,6 +10,7 @@ import sys
 # Ensure backend root is on sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
+from tests.isolation import IsolatedNexusDB
 from app.db.database import init_db, get_db_cursor
 from app.services.resource_mgr import ResourceManager
 from app.services.discovery import DiscoveryService
@@ -21,7 +22,12 @@ import asyncio
 class TestNexusBackend(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
+        cls._db_isolation = IsolatedNexusDB().enter()
         init_db()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls._db_isolation.exit()
 
     def test_database_initialization(self):
         with get_db_cursor() as cursor:
