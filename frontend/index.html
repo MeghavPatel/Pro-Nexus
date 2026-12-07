@@ -6,18 +6,17 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>NEXUS — Local-First Personal AI Operating System</title>
     <style>
-      /* Prevent white flash on startup */
+      /* Keep body transparent so transparent companion window shows no solid box; mainWindow sets #0B0C10 */
       html, body {
-        background-color: #0B0C10;
+        background-color: transparent;
         color: #F0F1F7;
         margin: 0;
         padding: 0;
         overflow: hidden;
-        user-select: none;
       }
     </style>
   </head>
-  <body class="bg-obsidian text-nexus-text antialiased selection:bg-lavender/20 selection:text-lavender">
+  <body class="bg-transparent text-nexus-text antialiased selection:bg-lavender/20 selection:text-lavender">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

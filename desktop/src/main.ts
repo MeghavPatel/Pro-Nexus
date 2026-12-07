@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, screen } from 'electron';
+import { app, BrowserWindow, ipcMain, Menu, screen } from 'electron';
 import path from 'path';
 import fs from 'fs';
 import { ProcessManager } from './processManager';
@@ -23,6 +23,7 @@ async function createMainWindow() {
     backgroundColor: '#0B0C10',
     frame: true,
     titleBarStyle: 'default',
+    autoHideMenuBar: true,
     title: 'NEXUS — Local-First Personal AI OS',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
@@ -32,6 +33,8 @@ async function createMainWindow() {
     },
     show: false,
   });
+
+  mainWindow.setMenuBarVisibility(false);
 
   if (isDev) {
     await mainWindow.loadURL('http://localhost:5173');
@@ -66,7 +69,7 @@ async function createMainWindow() {
   });
 }
 
-function createCompanionWindow() {
+async function createCompanionWindow() {
   const primaryDisplay = screen.getPrimaryDisplay();
   const { width } = primaryDisplay.workAreaSize;
 
@@ -84,15 +87,19 @@ function createCompanionWindow() {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
+      sandbox: true,
     },
     show: false,
   });
 
-  const companionUrl = isDev
-    ? 'http://localhost:5173/#companion'
-    : `file://${path.join(ROOT_DIR, 'frontend', 'dist', 'index.html')}#companion`;
-
-  companionWindow.loadURL(companionUrl);
+  if (isDev) {
+    await companionWindow.loadURL('http://localhost:5173/#companion');
+  } else {
+    await companionWindow.loadFile(
+      path.join(ROOT_DIR, 'frontend', 'dist', 'index.html'),
+      { hash: 'companion' }
+    );
+  }
 
   companionWindow.once('ready-to-show', () => {
     companionWindow?.show();
@@ -156,11 +163,12 @@ ipcMain.on('companion:action', (_event, { action, payload }) => {
 // App Lifecycle
 app.whenReady().then(async () => {
   console.log('[Main] NEXUS Desktop Shell starting...');
+  Menu.setApplicationMenu(null);
   // 1. Supervise backend process
   await processMgr.startBackend(ROOT_DIR);
   // 2. Create windows
   await createMainWindow();
-  createCompanionWindow();
+  await createCompanionWindow();
 
   app.on('activate', () => {
     if (BrowserWindow.getAllWindows().length === 0) {

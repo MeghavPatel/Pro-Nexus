@@ -6,6 +6,7 @@ Uses native Windows ctypes calls for zero-dependency, microsecond-level telemetr
 import ctypes
 import math
 import os
+import threading
 import time
 import asyncio
 from typing import Dict, Any, Optional, List
@@ -35,6 +36,10 @@ class _MEMORYSTATUSEX(ctypes.Structure):
 class _FILETIME(ctypes.Structure):
     _fields_ = [("dwLowDateTime", ctypes.c_ulong), ("dwHighDateTime", ctypes.c_ulong)]
 
+
+CPU_CACHE_FRESHNESS_SEC = 1.0
+
+
 class ResourceManager:
     _instance: Optional["ResourceManager"] = None
 
@@ -46,7 +51,11 @@ class ResourceManager:
         self.max_concurrent_tasks = 2
         self.active_workers: List[str] = []
         self._last_cpu_time = 0.0
+        self._cpu_lock = threading.Lock()
         self._last_system_times = None
+        self._last_valid_cpu_percent: Optional[float] = None
+        self._last_valid_cpu_timestamp: Optional[float] = None
+        self._cpu_cache_freshness_sec: float = CPU_CACHE_FRESHNESS_SEC
         self._last_metrics: Dict[str, Any] = {
             "cpu_percent": None,
             "ram_used_gb": None,
@@ -262,52 +271,74 @@ class ResourceManager:
     def _filetime_to_int(self, ft: _FILETIME) -> int:
         return (ft.dwHighDateTime << 32) + ft.dwLowDateTime
 
+    def _get_cached_cpu_if_fresh(self, now: float) -> Optional[float]:
+        """Return cached CPU reading only if a valid reading exists within the freshness window."""
+        if self._last_valid_cpu_percent is None or self._last_valid_cpu_timestamp is None:
+            return None
+        age = now - self._last_valid_cpu_timestamp
+        if 0.0 <= age <= self._cpu_cache_freshness_sec:
+            return self._last_valid_cpu_percent
+        return None
+
     def _get_system_cpu(self) -> Optional[float]:
         """
-        Query system CPU usage using GetSystemTimes delta.
-        Returns None when telemetry fails or when no valid baseline sample exists yet.
+        Query system CPU usage using GetSystemTimes delta, serialized by _cpu_lock.
+        - Reuses last valid CPU sample (up to _cpu_cache_freshness_sec) only when counters
+          are genuinely unchanged (sub-15.6 ms rapid calls), preserving the counter baseline.
+        - Fails closed (returns None) on API failure, missing baseline, stale cache, or invalid counters.
         """
-        try:
-            idle_time = _FILETIME()
-            kernel_time = _FILETIME()
-            user_time = _FILETIME()
-            success = ctypes.windll.kernel32.GetSystemTimes(
-                ctypes.byref(idle_time),
-                ctypes.byref(kernel_time),
-                ctypes.byref(user_time)
-            )
-            if not success:
-                return None
+        with self._cpu_lock:
+            try:
+                idle_time = _FILETIME()
+                kernel_time = _FILETIME()
+                user_time = _FILETIME()
+                success = ctypes.windll.kernel32.GetSystemTimes(
+                    ctypes.byref(idle_time),
+                    ctypes.byref(kernel_time),
+                    ctypes.byref(user_time)
+                )
+                if not success:
+                    return None
 
-            idle = self._filetime_to_int(idle_time)
-            kernel = self._filetime_to_int(kernel_time)
-            user = self._filetime_to_int(user_time)
+                idle = self._filetime_to_int(idle_time)
+                kernel = self._filetime_to_int(kernel_time)
+                user = self._filetime_to_int(user_time)
 
-            if idle < 0 or kernel < 0 or user < 0:
-                return None
+                if idle < 0 or kernel < 0 or user < 0:
+                    return None
 
-            if self._last_system_times is None:
-                # Store initial baseline without fabricating 0.0%
+                if self._last_system_times is None:
+                    # Store initial baseline without fabricating 0.0%
+                    self._last_system_times = (idle, kernel, user)
+                    return None
+
+                last_idle, last_kernel, last_user = self._last_system_times
+                idle_delta = idle - last_idle
+                kernel_delta = kernel - last_kernel
+                user_delta = user - last_user
+                total_sys = kernel_delta + user_delta
+
+                # Case B: Counters have not advanced yet (e.g. Windows 15.6 ms tick granularity).
+                # Preserve existing baseline and reuse last valid sample only while fresh.
+                if idle_delta == 0 and kernel_delta == 0 and user_delta == 0:
+                    return self._get_cached_cpu_if_fresh(time.monotonic())
+
+                # Case F: Impossible or inconsistent counter deltas fail closed without caching.
+                if total_sys <= 0 or idle_delta < 0 or idle_delta > total_sys:
+                    self._last_system_times = (idle, kernel, user)
+                    return None
+
+                cpu_percent = ((total_sys - idle_delta) / total_sys) * 100.0
+                if not self._is_valid_number(cpu_percent, 0.0, 100.0):
+                    return None
+
+                rounded = max(0.0, min(100.0, round(cpu_percent, 1)))
                 self._last_system_times = (idle, kernel, user)
+                self._last_valid_cpu_percent = rounded
+                self._last_valid_cpu_timestamp = time.monotonic()
+                return rounded
+            except Exception:
                 return None
-
-            last_idle, last_kernel, last_user = self._last_system_times
-            idle_delta = idle - last_idle
-            kernel_delta = kernel - last_kernel
-            user_delta = user - last_user
-            total_sys = kernel_delta + user_delta
-
-            if total_sys <= 0 or idle_delta < 0 or idle_delta > total_sys:
-                self._last_system_times = (idle, kernel, user)
-                return None
-
-            cpu_percent = ((total_sys - idle_delta) / total_sys) * 100.0
-            self._last_system_times = (idle, kernel, user)
-            if not self._is_valid_number(cpu_percent, 0.0, 100.0):
-                return None
-            return max(0.0, min(100.0, round(cpu_percent, 1)))
-        except Exception:
-            return None
 
     def sample_metrics(self) -> Dict[str, Any]:
         """Perform an instant low-frequency sample of system resources; fail closed when unavailable."""
