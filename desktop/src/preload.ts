@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer } from 'electron';
 
 export interface NexusIPCBridge {
   system: {
+    getSessionToken: () => Promise<string | null>;
     getHealth: () => Promise<any>;
     getMetrics: () => Promise<any>;
     exitApp: () => void;
@@ -16,6 +17,7 @@ export interface NexusIPCBridge {
 
 contextBridge.exposeInMainWorld('nexusAPI', {
   system: {
+    getSessionToken: () => ipcRenderer.invoke('system:session-token'),
     getHealth: () => ipcRenderer.invoke('system:health'),
     getMetrics: () => ipcRenderer.invoke('system:metrics'),
     exitApp: () => ipcRenderer.send('app:exit'),

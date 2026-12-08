@@ -1,6 +1,8 @@
 import { app, BrowserWindow, ipcMain, Menu, screen } from 'electron';
+import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
+import { pathToFileURL } from 'url';
 import { ProcessManager } from './processManager';
 
 delete process.env.ELECTRON_RUN_AS_NODE;
@@ -9,10 +11,42 @@ let mainWindow: BrowserWindow | null = null;
 let companionWindow: BrowserWindow | null = null;
 let isExplicitQuitting = false;
 const processMgr = new ProcessManager();
+const SESSION_TOKEN = crypto.randomBytes(32).toString('hex');
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..');
-const hasDist = fs.existsSync(path.join(ROOT_DIR, 'frontend', 'dist', 'index.html'));
+const DIST_INDEX_PATH = path.join(ROOT_DIR, 'frontend', 'dist', 'index.html');
+const DIST_INDEX_URL = pathToFileURL(DIST_INDEX_PATH).href;
+const hasDist = fs.existsSync(DIST_INDEX_PATH);
 const isDev = process.env.NODE_ENV === 'development' || (!app.isPackaged && !hasDist);
+
+function isTrustedRendererFrame(event: Electron.IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  if (!frame) return false;
+
+  const fromMain =
+    mainWindow !== null &&
+    !mainWindow.isDestroyed() &&
+    event.sender === mainWindow.webContents &&
+    frame === mainWindow.webContents.mainFrame;
+
+  const fromCompanion =
+    companionWindow !== null &&
+    !companionWindow.isDestroyed() &&
+    event.sender === companionWindow.webContents &&
+    frame === companionWindow.webContents.mainFrame;
+
+  if (!fromMain && !fromCompanion) return false;
+
+  const frameUrl = (frame.url || '').split('#')[0];
+  if (isDev) {
+    return frameUrl.startsWith('http://localhost:5173/') || frameUrl === 'http://localhost:5173'
+      || frameUrl.startsWith('http://127.0.0.1:5173/') || frameUrl === 'http://127.0.0.1:5173';
+  }
+  if (process.platform === 'win32') {
+    return frameUrl.toLowerCase() === DIST_INDEX_URL.toLowerCase();
+  }
+  return frameUrl === DIST_INDEX_URL;
+}
 
 async function createMainWindow() {
   mainWindow = new BrowserWindow({
@@ -111,6 +145,13 @@ async function createCompanionWindow() {
 }
 
 // IPC Handlers
+ipcMain.handle('system:session-token', (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC token request');
+  }
+  return SESSION_TOKEN;
+});
+
 ipcMain.handle('system:health', async () => {
   try {
     const res = await fetch('http://127.0.0.1:8765/api/system/health');
@@ -122,7 +163,9 @@ ipcMain.handle('system:health', async () => {
 
 ipcMain.handle('system:metrics', async () => {
   try {
-    const res = await fetch('http://127.0.0.1:8765/api/resources/metrics');
+    const res = await fetch('http://127.0.0.1:8765/api/resources/metrics', {
+      headers: { 'X-NEXUS-Token': SESSION_TOKEN }
+    });
     return await res.json();
   } catch (err: any) {
     return { status: 'offline', error: err.message };
@@ -164,8 +207,8 @@ ipcMain.on('companion:action', (_event, { action, payload }) => {
 app.whenReady().then(async () => {
   console.log('[Main] NEXUS Desktop Shell starting...');
   Menu.setApplicationMenu(null);
-  // 1. Supervise backend process
-  await processMgr.startBackend(ROOT_DIR);
+  // 1. Supervise backend process with in-memory session token
+  await processMgr.startBackend(ROOT_DIR, SESSION_TOKEN);
   // 2. Create windows
   await createMainWindow();
   await createCompanionWindow();

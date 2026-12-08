@@ -10,9 +10,47 @@ import {
 
 const API_BASE = 'http://127.0.0.1:8765/api';
 
+// In-memory session token fetched from Electron preload bridge (never persisted or bundled).
+let cachedSessionToken: string | null = null;
+let sessionTokenPromise: Promise<string | null> | null = null;
+
+async function resolveSessionToken(): Promise<string | null> {
+  if (cachedSessionToken) return cachedSessionToken;
+  const getter = window.nexusAPI?.system?.getSessionToken;
+  if (!getter) return null;
+
+  if (!sessionTokenPromise) {
+    sessionTokenPromise = getter()
+      .then((token) => {
+        if (token) cachedSessionToken = token;
+        return token || null;
+      })
+      .catch(() => {
+        sessionTokenPromise = null;
+        return null;
+      });
+  }
+  return sessionTokenPromise;
+}
+
+async function buildAuthHeaders(baseHeaders?: HeadersInit, extra?: Record<string, string>): Promise<Headers> {
+  const headers = new Headers(baseHeaders);
+  const token = await resolveSessionToken();
+  if (token) {
+    headers.set('X-NEXUS-Token', token);
+  }
+  if (extra) {
+    for (const [k, v] of Object.entries(extra)) {
+      headers.set(k, v);
+    }
+  }
+  return headers;
+}
+
 async function safeFetch<T>(url: string, options?: RequestInit, fallback?: T): Promise<T> {
   try {
-    const res = await fetch(url, options);
+    const headers = await buildAuthHeaders(options?.headers);
+    const res = await fetch(url, { ...options, headers });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } catch (err) {
@@ -24,13 +62,17 @@ async function safeFetch<T>(url: string, options?: RequestInit, fallback?: T): P
 export const api = {
   system: {
     getHealth: () =>
-      safeFetch<{ status: string; service: string; version: string; pid: number }>(
+      safeFetch<{ status: string; service: string; version: string }>(
         `${API_BASE}/system/health`,
         undefined,
-        { status: 'healthy', service: 'NEXUS Simulation', version: '1.0.0-phase1', pid: 0 }
+        { status: 'healthy', service: 'NEXUS Simulation', version: '1.0.0-phase1' }
       ),
-    shutdown: () =>
-      fetch(`${API_BASE}/system/shutdown`, { method: 'POST' }).then(r => r.json()),
+    shutdown: async () => {
+      const headers = await buildAuthHeaders(undefined, { 'X-NEXUS-Confirm': 'shutdown' });
+      const res = await fetch(`${API_BASE}/system/shutdown`, { method: 'POST', headers });
+      if (!res.ok) throw new Error(`HTTP ${res.status}: Shutdown failed`);
+      return await res.json();
+    },
   },
 
   resources: {
@@ -56,12 +98,15 @@ export const api = {
         undefined,
         { max_cpu_percent: 85, min_ram_gb: 1.5, max_concurrent_tasks: 2, active_workers: [] }
       ),
-    updateLimits: (limits: Partial<ResourceLimits>) =>
-      fetch(`${API_BASE}/resources/limits`, {
+    updateLimits: async (limits: Partial<ResourceLimits>) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`${API_BASE}/resources/limits`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(limits)
-      }).then(r => r.json())
+      });
+      return await res.json();
+    }
   },
 
   discovery: {
@@ -129,9 +174,10 @@ export const api = {
     getStatus: () => safeFetch<any>(`${API_BASE}/ai/status`),
     getCatalog: () => safeFetch<any>(`${API_BASE}/ai/catalog`),
     switchModel: async (modelName: string, isExplicitConfirmation: boolean = false) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await fetch(`${API_BASE}/ai/switch`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           model_name: modelName,
           is_explicit_confirmation: isExplicitConfirmation
@@ -174,9 +220,10 @@ export const api = {
       signal?: AbortSignal,
       isExplicitConfirmation: boolean = false
     ): Promise<void> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const response = await fetch(`${API_BASE}/ai/stream`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify({
           messages,
           model_name: modelName,

@@ -114,3 +114,24 @@ export interface AIModelCatalogResponse {
   active_generation_model: string | null;
   models: AIModelCatalogItem[];
 }
+
+export interface NexusBridge {
+  system: {
+    getSessionToken?: () => Promise<string | null>;
+    getHealth: () => Promise<any>;
+    getMetrics: () => Promise<any>;
+    exitApp: () => void;
+    minimizeApp: () => void;
+    toggleCompanion: () => void;
+  };
+  companion: {
+    onStateChange: (callback: (state: any) => void) => void;
+    sendAction: (action: string, payload?: any) => void;
+  };
+}
+
+declare global {
+  interface Window {
+    nexusAPI?: NexusBridge;
+  }
+}

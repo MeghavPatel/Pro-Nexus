@@ -4,6 +4,7 @@ import path from 'path';
 export class ProcessManager {
   private backendProcess: ChildProcess | null = null;
   private backendPid: number | null = null;
+  private sessionToken: string = '';
   private isShuttingDown: boolean = false;
 
   // Strict ownership tracking: only PIDs explicitly spawned by NEXUS are registered and terminable.
@@ -26,7 +27,8 @@ export class ProcessManager {
     return Array.from(this.ownedPids);
   }
 
-  public startBackend(baseDir: string): Promise<boolean> {
+  public startBackend(baseDir: string, sessionToken: string = ''): Promise<boolean> {
+    this.sessionToken = sessionToken;
     return new Promise((resolve) => {
       const pythonExecutable = 'python';
       const args = ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8765'];
@@ -35,7 +37,11 @@ export class ProcessManager {
 
       this.backendProcess = spawn(pythonExecutable, args, {
         cwd: path.join(baseDir, 'backend'),
-        env: { ...process.env, PYTHONUNBUFFERED: '1' },
+        env: {
+          ...process.env,
+          PYTHONUNBUFFERED: '1',
+          ...(sessionToken ? { NEXUS_SESSION_TOKEN: sessionToken } : {})
+        },
         stdio: ['ignore', 'pipe', 'pipe']
       });
 
@@ -86,6 +92,10 @@ export class ProcessManager {
       const timeout = setTimeout(() => controller.abort(), 1200);
       await fetch('http://127.0.0.1:8765/api/system/shutdown', {
         method: 'POST',
+        headers: {
+          ...(this.sessionToken ? { 'X-NEXUS-Token': this.sessionToken } : {}),
+          'X-NEXUS-Confirm': 'shutdown'
+        },
         signal: controller.signal
       }).catch(() => {});
       clearTimeout(timeout);
