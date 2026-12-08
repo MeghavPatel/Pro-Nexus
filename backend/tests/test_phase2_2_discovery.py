@@ -14,7 +14,9 @@ import unittest
 import sys
 import os
 import asyncio
-from unittest.mock import patch, MagicMock
+import json
+from unittest.mock import patch, MagicMock, AsyncMock
+import httpx
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -70,12 +72,8 @@ class TestPhase22Discovery(unittest.TestCase):
         provider = OllamaAIProvider()
 
         # 1. Standard version response
-        with patch("urllib.request.urlopen") as mock_open:
-            mock_resp = MagicMock()
-            mock_resp.status = 200
-            mock_resp.read.return_value = b'{"version": "0.40.3"}'
-            mock_open.return_value.__enter__.return_value = mock_resp
-
+        resp_ok = httpx.Response(200, json={"version": "0.40.3"})
+        with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=resp_ok):
             async def _t1():
                 avail = await provider.is_available()
                 self.assertTrue(avail)
@@ -85,12 +83,8 @@ class TestPhase22Discovery(unittest.TestCase):
             asyncio.run(_t1())
 
         # 2. Malformed version response
-        with patch("urllib.request.urlopen") as mock_open:
-            mock_resp = MagicMock()
-            mock_resp.status = 200
-            mock_resp.read.return_value = b'invalid json string'
-            mock_open.return_value.__enter__.return_value = mock_resp
-
+        resp_bad = httpx.Response(200, content=b"invalid json string")
+        with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=resp_bad):
             async def _t2():
                 # Should handle json error gracefully
                 avail = await provider.is_available()
@@ -138,13 +132,8 @@ class TestPhase22Discovery(unittest.TestCase):
         }
 
         with patch.object(provider, "is_available", return_value=True):
-            with patch("urllib.request.urlopen") as mock_open:
-                import json
-                mock_resp = MagicMock()
-                mock_resp.status = 200
-                mock_resp.read.return_value = json.dumps(sample_tags_payload).encode("utf-8")
-                mock_open.return_value.__enter__.return_value = mock_resp
-
+            resp_tags = httpx.Response(200, json=sample_tags_payload)
+            with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=resp_tags):
                 async def _t():
                     models = await provider.list_models()
                     self.assertEqual(len(models), 6)
@@ -178,13 +167,8 @@ class TestPhase22Discovery(unittest.TestCase):
         }
 
         with patch.object(provider, "is_available", return_value=True):
-            with patch("urllib.request.urlopen") as mock_open:
-                import json
-                mock_resp = MagicMock()
-                mock_resp.status = 200
-                mock_resp.read.return_value = json.dumps(sparse_payload).encode("utf-8")
-                mock_open.return_value.__enter__.return_value = mock_resp
-
+            resp_sparse = httpx.Response(200, json=sparse_payload)
+            with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=resp_sparse):
                 async def _t():
                     models = await provider.list_models()
                     self.assertEqual(len(models), 1)
@@ -199,8 +183,7 @@ class TestPhase22Discovery(unittest.TestCase):
         """Verify graceful error handling and empty list when Ollama daemon is down."""
         provider = OllamaAIProvider("http://127.0.0.1:11434", timeout_sec=0.1)
 
-        import urllib.error
-        with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("Connection refused")):
+        with patch("httpx.AsyncClient.get", new_callable=AsyncMock, side_effect=httpx.ConnectError("Connection refused")):
             async def _t():
                 avail = await provider.is_available()
                 self.assertFalse(avail)

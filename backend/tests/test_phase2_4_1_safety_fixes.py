@@ -10,10 +10,9 @@ import sys
 import os
 import json
 import math
-import socket
-import urllib.error
 import asyncio
 from unittest.mock import patch, MagicMock, AsyncMock
+import httpx
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -152,48 +151,34 @@ class TestPhase241SafetyFixes(unittest.TestCase):
         async def _run():
             with patch.object(provider, "is_available", return_value=True):
                 # 1. Valid empty /api/ps -> []
-                with patch("urllib.request.urlopen") as mock_open:
-                    resp = MagicMock()
-                    resp.status = 200
-                    resp.read.return_value = b'{"models": []}'
-                    mock_open.return_value.__enter__.return_value = resp
+                with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=httpx.Response(200, json={"models": []})):
                     self.assertEqual(await provider.inspect_running_models(), [])
 
                 # 2. Valid external resident model -> classified external_unowned
-                with patch("urllib.request.urlopen") as mock_open:
-                    resp = MagicMock()
-                    resp.status = 200
-                    resp.read.return_value = json.dumps({"models": [{"name": "phi4-mini:latest", "size_vram": 0}]}).encode()
-                    mock_open.return_value.__enter__.return_value = resp
+                resp_ext = httpx.Response(200, json={"models": [{"name": "phi4-mini:latest", "size_vram": 0}]})
+                with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=resp_ext):
                     running = await provider.inspect_running_models()
                     self.assertEqual(len(running), 1)
                     self.assertEqual(running[0]["ownership"], "external_unowned")
 
                 # 3. Timeout -> OwnershipInspectionError
-                with patch("urllib.request.urlopen", side_effect=socket.timeout("timed out")):
+                with patch("httpx.AsyncClient.get", new_callable=AsyncMock, side_effect=httpx.ReadTimeout("timed out")):
                     with self.assertRaises(OwnershipInspectionError):
                         await provider.inspect_running_models()
 
                 # 4. Connection refused -> OwnershipInspectionError
-                with patch("urllib.request.urlopen", side_effect=urllib.error.URLError("Connection refused")):
+                with patch("httpx.AsyncClient.get", new_callable=AsyncMock, side_effect=httpx.ConnectError("Connection refused")):
                     with self.assertRaises(OwnershipInspectionError):
                         await provider.inspect_running_models()
 
                 # 5. HTTP error (500) -> OwnershipInspectionError
-                with patch("urllib.request.urlopen") as mock_open:
-                    resp = MagicMock()
-                    resp.status = 500
-                    mock_open.return_value.__enter__.return_value = resp
+                with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=httpx.Response(500)):
                     with self.assertRaises(OwnershipInspectionError):
                         await provider.inspect_running_models()
 
                 # 6. Malformed JSON or invalid structure -> OwnershipInspectionError
                 for bad_bytes in (b"not-json", b'{"unexpected": 1}'):
-                    with patch("urllib.request.urlopen") as mock_open:
-                        resp = MagicMock()
-                        resp.status = 200
-                        resp.read.return_value = bad_bytes
-                        mock_open.return_value.__enter__.return_value = resp
+                    with patch("httpx.AsyncClient.get", new_callable=AsyncMock, return_value=httpx.Response(200, content=bad_bytes)):
                         with self.assertRaises(OwnershipInspectionError):
                             await provider.inspect_running_models()
 

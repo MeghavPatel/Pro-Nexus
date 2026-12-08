@@ -13,10 +13,7 @@ Strict constraints:
 - Never log prompt or response contents to console, telemetry, or disk.
 - Clean upstream cancellation via socket closure on client disconnect.
 """
-import urllib.request
-import urllib.error
 import json
-import socket
 import asyncio
 import time
 from typing import Dict, List, Any, Optional, AsyncGenerator, Set
@@ -127,23 +124,30 @@ class OllamaAIProvider(BaseAIProvider):
         """Safely release the shared cross-provider generation lock."""
         self._coordinator.release()
 
+    async def _get_local_response(self, path: str) -> httpx.Response:
+        """Issue an async non-proxied GET request against local Ollama loopback."""
+        async with httpx.AsyncClient(
+            timeout=self.timeout_sec,
+            trust_env=False,
+            headers={"User-Agent": "NEXUS-Core/1.0"},
+        ) as client:
+            return await client.get(f"{self.base_url}{path}")
+
     async def is_available(self) -> bool:
         """
         Safely inspects if the local Ollama daemon is reachable on 127.0.0.1:11434.
         Never starts, restarts, or terminates Ollama.
         """
         try:
-            req = urllib.request.Request(
-                f"{self.base_url}/api/version",
-                headers={"User-Agent": "NEXUS-Core/1.0"}
-            )
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as response:
-                if response.status == 200:
-                    data = json.loads(response.read().decode("utf-8"))
-                    self._cached_version = data.get("version", "unknown")
-                    self._last_available = True
-                    return True
-        except (urllib.error.URLError, socket.timeout, ConnectionRefusedError, OSError):
+            response = await self._get_local_response("/api/version")
+            if response.status_code == 200:
+                data = response.json()
+                self._cached_version = data.get("version", "unknown")
+                self._last_available = True
+                return True
+            self._last_available = False
+            self._cached_version = None
+        except (httpx.HTTPError, json.JSONDecodeError, ValueError, OSError):
             self._last_available = False
             self._cached_version = None
         except Exception:
@@ -185,14 +189,10 @@ class OllamaAIProvider(BaseAIProvider):
             return []
 
         try:
-            req = urllib.request.Request(
-                f"{self.base_url}/api/tags",
-                headers={"User-Agent": "NEXUS-Core/1.0"}
-            )
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as response:
-                if response.status != 200:
-                    return []
-                payload = json.loads(response.read().decode("utf-8"))
+            response = await self._get_local_response("/api/tags")
+            if response.status_code != 200:
+                return []
+            payload = response.json()
         except Exception:
             return []
 
@@ -261,24 +261,19 @@ class OllamaAIProvider(BaseAIProvider):
                 f"Cannot verify Ollama model residency: daemon unreachable at {self.base_url}."
             )
         try:
-            req = urllib.request.Request(
-                f"{self.base_url}/api/ps",
-                headers={"User-Agent": "NEXUS-Core/1.0"}
-            )
-            with urllib.request.urlopen(req, timeout=self.timeout_sec) as response:
-                if response.status != 200:
-                    raise OwnershipInspectionError(
-                        f"Ollama /api/ps returned HTTP {response.status}; model ownership cannot be established."
-                    )
-                raw = response.read().decode("utf-8")
-                payload = json.loads(raw)
+            response = await self._get_local_response("/api/ps")
+            if response.status_code != 200:
+                raise OwnershipInspectionError(
+                    f"Ollama /api/ps returned HTTP {response.status_code}; model ownership cannot be established."
+                )
+            payload = response.json()
         except OwnershipInspectionError:
             raise
-        except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionRefusedError, OSError) as exc:
+        except (httpx.TimeoutException, httpx.HTTPError, OSError) as exc:
             raise OwnershipInspectionError(
                 f"Failed to query Ollama /api/ps ({exc}); model ownership cannot be established."
             ) from exc
-        except json.JSONDecodeError as exc:
+        except (json.JSONDecodeError, ValueError) as exc:
             raise OwnershipInspectionError(
                 f"Malformed JSON from Ollama /api/ps ({exc}); model ownership cannot be established."
             ) from exc
@@ -434,7 +429,7 @@ class OllamaAIProvider(BaseAIProvider):
             return False
 
         try:
-            async with httpx.AsyncClient(timeout=5.0) as client:
+            async with httpx.AsyncClient(timeout=5.0, trust_env=False) as client:
                 res = await client.post(
                     f"{self.base_url}/api/generate",
                     json={"model": model_name, "keep_alive": 0}
@@ -566,7 +561,10 @@ class OllamaAIProvider(BaseAIProvider):
             }
 
             start_time = time.time()
-            async with httpx.AsyncClient(timeout=httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0)) as client:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0),
+                trust_env=False,
+            ) as client:
                 try:
                     response = await client.post(f"{self.base_url}/api/chat", json=payload)
                 except httpx.ConnectError:
@@ -648,7 +646,11 @@ class OllamaAIProvider(BaseAIProvider):
                 }
             }
 
-            async with httpx.AsyncClient(timeout=httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0)) as client:
+            stream_started = False
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=5.0, read=60.0, write=5.0, pool=5.0),
+                trust_env=False,
+            ) as client:
                 try:
                     async with client.stream("POST", f"{self.base_url}/api/chat", json=payload) as response:
                         if response.status_code == 404:
@@ -662,6 +664,7 @@ class OllamaAIProvider(BaseAIProvider):
                                 self._nexus_managed_model = None
                             raise RuntimeError(f"Ollama stream error HTTP {response.status_code}")
 
+                        stream_started = True
                         self._selected_model = target_model
 
                         async for line in response.aiter_lines():
@@ -703,7 +706,17 @@ class OllamaAIProvider(BaseAIProvider):
                                     "tokens_per_second": tps
                                 }
                                 break
+                except httpx.ConnectError as exc:
+                    if not stream_started and not was_already_managed and self._nexus_managed_model == target_model:
+                        self._nexus_managed_model = None
+                    raise ConnectionError(f"Failed to connect to local Ollama on {self.base_url}") from exc
+                except httpx.TimeoutException as exc:
+                    if not stream_started and not was_already_managed and self._nexus_managed_model == target_model:
+                        self._nexus_managed_model = None
+                    raise TimeoutError("Ollama stream inference timed out") from exc
                 except asyncio.CancelledError:
+                    if not stream_started and not was_already_managed and self._nexus_managed_model == target_model:
+                        self._nexus_managed_model = None
                     raise
         finally:
             self._release_generation_lock()
