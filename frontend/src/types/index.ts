@@ -125,8 +125,9 @@ export interface NexusBridge {
     toggleCompanion: () => void;
   };
   companion: {
-    onStateChange: (callback: (state: any) => void) => void;
+    onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
+    setExpanded?: (expanded: boolean) => void;
   };
 }
 

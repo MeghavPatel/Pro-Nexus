@@ -1,4 +1,4 @@
-import { spawn, ChildProcess, exec } from 'child_process';
+import { spawn, ChildProcess, execFile } from 'child_process';
 import path from 'path';
 
 export class ProcessManager {
@@ -27,15 +27,31 @@ export class ProcessManager {
     return Array.from(this.ownedPids);
   }
 
-  public startBackend(baseDir: string, sessionToken: string = ''): Promise<boolean> {
+  public startBackend(
+    baseDir: string,
+    sessionToken: string = '',
+    pythonExecutable: string = 'python'
+  ): Promise<boolean> {
     this.sessionToken = sessionToken;
+    this.isShuttingDown = false;
     return new Promise((resolve) => {
-      const pythonExecutable = 'python';
       const args = ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8765'];
+      let settled = false;
+      let fallbackTimer: NodeJS.Timeout | null = null;
+
+      const settle = (ok: boolean) => {
+        if (settled) return;
+        settled = true;
+        if (fallbackTimer) {
+          clearTimeout(fallbackTimer);
+          fallbackTimer = null;
+        }
+        resolve(ok);
+      };
 
       console.log(`[ProcessManager] Spawning NEXUS Backend: ${pythonExecutable} ${args.join(' ')}`);
 
-      this.backendProcess = spawn(pythonExecutable, args, {
+      const proc = spawn(pythonExecutable, args, {
         cwd: path.join(baseDir, 'backend'),
         env: {
           ...process.env,
@@ -44,40 +60,87 @@ export class ProcessManager {
         },
         stdio: ['ignore', 'pipe', 'pipe']
       });
+      this.backendProcess = proc;
 
-      if (this.backendProcess.pid) {
-        this.backendPid = this.backendProcess.pid;
-        this.registerOwnedProcess(this.backendProcess.pid);
+      if (proc.pid) {
+        this.backendPid = proc.pid;
+        this.registerOwnedProcess(proc.pid);
         console.log(`[ProcessManager] Backend running with PID: ${this.backendPid} (Registered as NEXUS-owned)`);
       }
 
-      this.backendProcess.stdout?.on('data', (data) => {
+      proc.on('error', (err) => {
+        console.error(`[ProcessManager] Failed to spawn NEXUS Backend: ${err.message}`);
+        if (this.backendPid) {
+          this.unregisterOwnedProcess(this.backendPid);
+        }
+        this.backendProcess = null;
+        this.backendPid = null;
+        settle(false);
+      });
+
+      proc.stdout?.on('data', (data) => {
         const msg = data.toString();
-        // Check if server is ready
         if (msg.includes('Application startup complete') || msg.includes('Uvicorn running')) {
-          resolve(true);
+          settle(true);
         }
       });
 
-      this.backendProcess.stderr?.on('data', (data) => {
+      proc.stderr?.on('data', (data) => {
         const err = data.toString();
         if (err.includes('Application startup complete') || err.includes('Uvicorn running')) {
-          resolve(true);
+          settle(true);
         }
       });
 
-      this.backendProcess.on('exit', (code) => {
+      proc.on('exit', (code) => {
         console.log(`[ProcessManager] Backend process exited with code ${code}`);
         if (this.backendPid) {
           this.unregisterOwnedProcess(this.backendPid);
         }
         this.backendProcess = null;
         this.backendPid = null;
+        settle(code === 0);
       });
 
-      // Fallback timeout: resolve true after 2.5s if not failed
-      setTimeout(() => resolve(true), 2500);
+      // Fallback timeout: resolve true after 2.5s if spawn succeeded and process is still running
+      fallbackTimer = setTimeout(() => settle(Boolean(this.backendProcess && this.backendPid)), 2500);
     });
+  }
+
+  public terminateOwnedProcess(pid: number): Promise<boolean> {
+    if (!this.isOwnedProcess(pid)) {
+      console.warn(`[ProcessManager] Skipped termination for PID ${pid}: ownership could not be verified.`);
+      return Promise.resolve(false);
+    }
+
+    this.unregisterOwnedProcess(pid);
+
+    if (process.platform === 'win32') {
+      return new Promise((resolve) => {
+        execFile('taskkill', ['/F', '/T', '/PID', String(pid)], { timeout: 1500 }, (err) => {
+          if (!err) {
+            console.log(`[ProcessManager] Force terminated NEXUS-owned process tree PID ${pid}`);
+            resolve(true);
+            return;
+          }
+          // Fallback if taskkill is unavailable or blocked (e.g. restricted sandbox)
+          try {
+            process.kill(pid, 'SIGKILL');
+            console.log(`[ProcessManager] Terminated NEXUS-owned PID ${pid} via process.kill fallback`);
+            resolve(true);
+          } catch (_) {
+            resolve(false);
+          }
+        });
+      });
+    }
+
+    try {
+      process.kill(pid, 'SIGKILL');
+      return Promise.resolve(true);
+    } catch (_) {
+      return Promise.resolve(false);
+    }
   }
 
   public async stopAll(): Promise<void> {
@@ -86,7 +149,6 @@ export class ProcessManager {
     console.log('[ProcessManager] Cleaning up NEXUS-owned processes...');
 
     // 1. Attempt graceful HTTP shutdown and model unloading
-    // Tells the backend to unload any NEXUS-loaded models and cleanly terminate
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 1200);
@@ -103,30 +165,17 @@ export class ProcessManager {
       // Ignore network errors during shutdown
     }
 
-    // 2. Strict ownership verification:
-    // Only terminate processes NEXUS explicitly launched and registered in ownedPids.
-    // If process ownership cannot be established, DO NOT terminate the process.
+    // 2. Strict ownership verification: terminate only explicitly tracked NEXUS-owned PIDs and await exit.
     // NEVER terminate independently running external services like Ollama.
+    const pidsToStop = new Set<number>(this.getOwnedPids());
     if (this.backendPid) {
-      const pid = this.backendPid;
+      pidsToStop.add(this.backendPid);
       this.backendPid = null;
-
-      if (!this.isOwnedProcess(pid)) {
-        console.warn(`[ProcessManager] Skipped termination for PID ${pid}: ownership could not be verified.`);
-        return;
-      }
-
-      this.unregisterOwnedProcess(pid);
-
-      if (process.platform === 'win32') {
-        exec(`taskkill /F /T /PID ${pid}`, (err) => {
-          if (!err) console.log(`[ProcessManager] Force terminated NEXUS-owned process tree PID ${pid}`);
-        });
-      } else {
-        try {
-          process.kill(-pid, 'SIGKILL');
-        } catch (_) {}
-      }
     }
+
+    for (const pid of pidsToStop) {
+      await this.terminateOwnedProcess(pid);
+    }
+    this.backendProcess = null;
   }
 }

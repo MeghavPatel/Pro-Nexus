@@ -33,6 +33,20 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     }
   }, [isListening, activeTask]);
 
+  useEffect(() => {
+    if (window.location.hash === '#companion') {
+      window.nexusAPI?.companion?.setExpanded?.(isExpanded);
+    }
+  }, [isExpanded]);
+
+  useEffect(() => {
+    return () => {
+      if (clickTimeoutRef.current) {
+        clearTimeout(clickTimeoutRef.current);
+      }
+    };
+  }, []);
+
   const handleMouseMove = (e: React.MouseEvent) => {
     setMousePos({ x: e.clientX, y: e.clientY });
   };
