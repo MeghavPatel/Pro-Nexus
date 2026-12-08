@@ -4,9 +4,15 @@ SQLite Database manager with WAL mode and transaction safety for NEXUS.
 import os
 import sqlite3
 from pathlib import Path
-from typing import Generator
+from typing import Any, Dict, Generator, Optional
 from contextlib import contextmanager
 from app.core.config import SQLITE_DB_PATH
+from app.db.migrator import (
+    create_db_backup,
+    prune_resource_logs as _prune_resource_logs,
+    run_migrations,
+    verify_db_integrity as _verify_db_integrity,
+)
 
 
 def get_db_path() -> Path:
@@ -48,90 +54,24 @@ def get_db_cursor() -> Generator[sqlite3.Cursor, None, None]:
         conn.close()
 
 
-def init_db() -> None:
-    """Initialize schema tables if they do not exist."""
-    with get_db_cursor() as cursor:
-        # Projects table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS projects (
-            id TEXT PRIMARY KEY,
-            name TEXT NOT NULL,
-            description TEXT,
-            status TEXT DEFAULT 'planning', -- planning, active, paused, completed
-            spec_json TEXT DEFAULT '{}',
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        );
-        """)
+def init_db() -> Dict[str, Any]:
+    """Initialize and upgrade SQLite schema via numbered PRAGMA user_version migrations."""
+    return run_migrations(get_db_path())
 
-        # Discovery Sessions table
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS discovery_sessions (
-            id TEXT PRIMARY KEY,
-            project_id TEXT,
-            title TEXT NOT NULL,
-            initial_prompt TEXT,
-            status TEXT DEFAULT 'in_progress', -- in_progress, completed, archived
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
-        );
-        """)
 
-        # Discovery Answers table (Adaptive Q&A)
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS discovery_answers (
-            id TEXT PRIMARY KEY,
-            session_id TEXT NOT NULL,
-            question_id TEXT NOT NULL,
-            question_text TEXT NOT NULL,
-            answer_type TEXT NOT NULL, -- choice, multiselect, text, skip
-            answer_value TEXT NOT NULL,
-            is_confirmed INTEGER DEFAULT 0, -- 0 = assumption, 1 = confirmed decision
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY(session_id) REFERENCES discovery_sessions(id) ON DELETE CASCADE
-        );
-        """)
+def verify_db_integrity() -> Dict[str, Any]:
+    """Verify integrity and foreign-key consistency of the active SQLite database."""
+    return _verify_db_integrity(get_db_path())
 
-        # Multi-tier Memory Store
-        # Categories: personal_preference, project_decision, conversation_context, technical_spec, task_history
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS memories (
-            id TEXT PRIMARY KEY,
-            category TEXT NOT NULL,
-            project_id TEXT,
-            key TEXT NOT NULL,
-            content TEXT NOT NULL,
-            source TEXT DEFAULT 'user', -- user, discovery_engine, system
-            confidence REAL DEFAULT 1.0,
-            is_active INTEGER DEFAULT 1,
-            created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            FOREIGN KEY(project_id) REFERENCES projects(id) ON DELETE CASCADE
-        );
-        """)
 
-        # Resource Event Audit Log (Low-frequency, circular/retained)
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS resource_logs (
-            id INTEGER PRIMARY KEY AUTOINCREMENT,
-            timestamp TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
-            cpu_percent REAL,
-            ram_used_gb REAL,
-            ram_total_gb REAL,
-            active_workers INTEGER DEFAULT 0,
-            event_type TEXT DEFAULT 'heartbeat'
-        );
-        """)
+def backup_active_db(tag: str = "manual") -> Optional[Path]:
+    """Create a WAL-consistent backup copy of the active SQLite database."""
+    return create_db_backup(get_db_path(), tag=tag)
 
-        # Persistent System Settings Store
-        cursor.execute("""
-        CREATE TABLE IF NOT EXISTS system_settings (
-            key TEXT PRIMARY KEY,
-            value TEXT NOT NULL,
-            updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
-        );
-        """)
+
+def prune_resource_logs(max_rows: int = 2000) -> int:
+    """Enforce bounded retention on resource_logs in the active database."""
+    return _prune_resource_logs(get_db_path(), max_rows=max_rows)
 
 
 def get_setting(key: str, default: str = None) -> str:
