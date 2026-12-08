@@ -6,7 +6,7 @@ from fastapi import APIRouter
 import os
 import signal
 import asyncio
-from app.api.ai_provider import provider
+from app.api.ai_provider import factory, provider
 
 router = APIRouter(prefix="/api/system", tags=["System"])
 
@@ -49,12 +49,17 @@ async def trigger_graceful_shutdown():
     2. Leaves any external/independent service (e.g. Ollama) running untouched.
     3. Gracefully terminates the NEXUS backend process.
     """
-    # Unload only NEXUS-loaded model
+    # Unload only NEXUS-loaded model and stop any embedded child runtime
     if provider.loaded_model:
         try:
             await provider.unload_model(provider.loaded_model)
         except Exception:
             pass
+
+    try:
+        await factory.embedded_provider.shutdown()
+    except Exception:
+        pass
 
     schedule_graceful_shutdown(0.5)
     return {

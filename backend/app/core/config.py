@@ -42,3 +42,10 @@ MODEL_ROLES = {
     "memory_embeddings": "nomic-embed-text:latest",
     "optional": "qwen3:1.7b"
 }
+
+# Embedded Standalone GGUF Runtime (Run AI without external Ollama daemon)
+EMBEDDED_LLAMA_HOST = "127.0.0.1"
+EMBEDDED_LLAMA_PORT = 11435
+EMBEDDED_LLAMA_BINARY_ENV = "NEXUS_LLAMA_SERVER_BIN"
+EMBEDDED_MODELS_DIR = BASE_DIR / "models"
+OLLAMA_MODELS_DIR_ENV = "OLLAMA_MODELS"

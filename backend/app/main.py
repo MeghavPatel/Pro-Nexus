@@ -12,6 +12,7 @@ from app.core.security import (
     SessionAuthMiddleware,
 )
 from app.db.database import init_db
+from app.services.ai.factory import AIProviderFactory
 from app.services.resource_mgr import ResourceManager
 from app.api.system import router as system_router
 from app.api.resources import router as resources_router
@@ -29,8 +30,9 @@ async def lifespan(app: FastAPI):
     res_mgr = ResourceManager.get_instance()
     await res_mgr.start_background_monitoring()
     yield
-    # Graceful shutdown: stop monitoring loop and release locks
+    # Graceful shutdown: stop monitoring loop, embedded runtime, and release locks
     await res_mgr.stop_background_monitoring()
+    await AIProviderFactory.get_instance().embedded_provider.shutdown()
 
 
 app = FastAPI(

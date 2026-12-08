@@ -44,36 +44,56 @@ class SwitchModelRequest(BaseModel):
 
 
 class ProviderModeRequest(BaseModel):
-    mode: str  # "auto", "ollama", "mock"
+    mode: str  # "auto", "embedded", "ollama", "mock"
 
 
 class DynamicAIProviderProxy(BaseAIProvider):
     """
-    Transparent proxy exposing the active AI provider (Ollama or Mock).
+    Transparent proxy exposing the active AI provider (Ollama, Embedded GGUF, or Mock).
     Delegates ownership state directly to the authoritative underlying provider
     without maintaining stale shadow copies.
     """
     def __init__(self, provider_factory: AIProviderFactory):
         self._factory = provider_factory
 
+    def _sync_owner(self) -> BaseAIProvider:
+        if self._factory.mode == "mock":
+            return self._factory.mock_provider
+        if self._factory.mode == "embedded":
+            return self._factory.embedded_provider
+        if self._factory.mode == "ollama":
+            return self._factory.ollama_provider
+        active_id = self._factory.coordinator.active_provider_id
+        if active_id == "embedded":
+            return self._factory.embedded_provider
+        if active_id == "mock":
+            return self._factory.mock_provider
+        if active_id == "ollama":
+            return self._factory.ollama_provider
+        if self._factory.embedded_provider.loaded_model is not None:
+            return self._factory.embedded_provider
+        return self._factory.ollama_provider
+
     @property
     def provider_id(self) -> str:
-        return self._factory.ollama_provider.provider_id if self._factory.mode != "mock" else "mock"
+        return self._sync_owner().provider_id
 
     @property
     def display_name(self) -> str:
-        return (
-            self._factory.ollama_provider.display_name
-            if self._factory.mode != "mock"
-            else self._factory.mock_provider.display_name
-        )
+        return self._sync_owner().display_name
 
     @property
     def loaded_model(self) -> Optional[str]:
         if self._factory.mode == "mock":
             return self._factory.mock_provider.loaded_model
+        if self._factory.mode == "embedded":
+            return self._factory.embedded_provider.loaded_model
+        if self._factory.mode == "ollama":
+            return self._factory.ollama_provider.loaded_model
         if self._factory.ollama_provider.loaded_model is not None:
             return self._factory.ollama_provider.loaded_model
+        if self._factory.embedded_provider.loaded_model is not None:
+            return self._factory.embedded_provider.loaded_model
         return self._factory.mock_provider.loaded_model
 
     async def is_available(self) -> bool:
@@ -101,7 +121,14 @@ class DynamicAIProviderProxy(BaseAIProvider):
         active = await self._factory.get_active_provider()
         if active.provider_id == "mock":
             return await self._factory.mock_provider.unload_model(model_name)
+        if active.provider_id == "embedded":
+            unloaded = await self._factory.embedded_provider.unload_model(model_name)
+            if not unloaded and self._factory.mock_provider.loaded_model == model_name:
+                return await self._factory.mock_provider.unload_model(model_name)
+            return unloaded
         unloaded = await self._factory.ollama_provider.unload_model(model_name)
+        if not unloaded and self._factory.embedded_provider.loaded_model == model_name:
+            return await self._factory.embedded_provider.unload_model(model_name)
         if not unloaded and self._factory.mock_provider.loaded_model == model_name:
             return await self._factory.mock_provider.unload_model(model_name)
         return unloaded
@@ -186,7 +213,7 @@ async def list_running_unowned():
 
 @router.post("/mode")
 def set_provider_mode(req: ProviderModeRequest):
-    """Switch active provider mode between 'auto', 'ollama', and 'mock'."""
+    """Switch active provider mode between 'auto', 'embedded', 'ollama', and 'mock'."""
     try:
         factory.set_mode(req.mode)
     except ValueError as e:
