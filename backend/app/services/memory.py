@@ -12,6 +12,7 @@ Features conflict detection, source tracking, and strict project isolation.
 import uuid
 import time
 from typing import Dict, List, Any, Optional
+from app.core.scrubber import assert_no_secrets
 from app.db.database import get_db_cursor
 
 
@@ -38,9 +39,10 @@ class MemoryService:
         source: str = "user",
         confidence: float = 1.0
     ) -> Dict[str, Any]:
-        """Store a new memory item with conflict detection."""
+        """Store a new memory item with secret scrubbing safety net and conflict detection."""
         if category not in VALID_CATEGORIES:
             raise ValueError(f"Invalid category: {category}. Must be one of {VALID_CATEGORIES}")
+        assert_no_secrets(key, content)
 
         mem_id = f"mem_{uuid.uuid4().hex[:8]}"
 
@@ -118,7 +120,8 @@ class MemoryService:
         return [dict(r) for r in rows]
 
     def update_memory(self, memory_id: str, new_content: str, confidence: float = 1.0) -> bool:
-        """Update existing memory content."""
+        """Update existing memory content after secret scrubbing validation."""
+        assert_no_secrets(new_content)
         with get_db_cursor() as cursor:
             cursor.execute(
                 """

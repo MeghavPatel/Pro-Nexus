@@ -50,7 +50,10 @@ def add_memory(req: MemoryCreateRequest):
 
 @router.put("/{memory_id}")
 def update_memory(memory_id: str, req: MemoryUpdateRequest):
-    success = service.update_memory(memory_id, req.content, req.confidence)
+    try:
+        success = service.update_memory(memory_id, req.content, req.confidence)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
     if not success:
         raise HTTPException(status_code=404, detail="Memory not found or inactive")
     return {"status": "updated", "id": memory_id}
