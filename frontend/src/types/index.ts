@@ -1,4 +1,4 @@
-export type NavigationTab = 'chat' | 'projects' | 'discovery' | 'memory' | 'tasks' | 'files' | 'settings';
+export type NavigationTab = 'chat' | 'projects' | 'discovery' | 'memory' | 'settings';
 
 export interface Project {
   id: string;
@@ -53,7 +53,13 @@ export interface ProjectSpecification {
 
 export interface MemoryItem {
   id: string;
-  category: 'personal_preference' | 'project_decision' | 'conversation_context' | 'confirmed_decision' | 'technical_doc' | 'task_history';
+  category:
+    | 'personal_preference'
+    | 'project_decision'
+    | 'conversation_context'
+    | 'confirmed_decision'
+    | 'technical_doc'
+    | 'task_history';
   project_id?: string;
   key: string;
   content: string;
@@ -62,6 +68,84 @@ export interface MemoryItem {
   is_active: number;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface ConversationSummary {
+  id: string;
+  title: string;
+  project_id?: string | null;
+  model_name?: string | null;
+  archived: number;
+  created_at: string;
+  updated_at: string;
+  message_count?: number;
+}
+
+export interface ConversationMessage {
+  id: number | string;
+  conversation_id?: string;
+  role: 'user' | 'assistant' | 'system';
+  content: string;
+  model_name?: string | null;
+  provider?: string | null;
+  tokens_per_second?: number | null;
+  eval_count?: number | null;
+  created_at?: string;
+  isMock?: boolean;
+  wasCancelled?: boolean;
+}
+
+export interface ConversationDetail extends ConversationSummary {
+  messages: ConversationMessage[];
+}
+
+export interface ConversationSearchHit {
+  conversation_id: string;
+  title: string;
+  model_name?: string | null;
+  updated_at: string;
+  snippet: string;
+  match_source: 'fts5' | 'title';
+}
+
+export interface BackgroundTaskState {
+  active: boolean;
+  title?: string;
+  detail?: string;
+  progress?: number;
+  status?: 'idle' | 'running' | 'done' | 'error';
+}
+
+export interface NoteItem {
+  id: string;
+  kind: 'note' | 'todo' | 'reminder';
+  title: string;
+  content: string;
+  is_done: number;
+  remind_at?: string | null;
+  notified_at?: string | null;
+  created_at?: string;
+  updated_at?: string;
+}
+
+export interface WorkspaceFileEntry {
+  path: string;
+  size_bytes: number;
+}
+
+export interface WorkspaceTreeResponse {
+  root_path: string;
+  folder_name: string;
+  file_count: number;
+  truncated: boolean;
+  files: WorkspaceFileEntry[];
+}
+
+export interface WorkspaceFileReadResponse {
+  relative_path: string;
+  size_bytes: number;
+  truncated: boolean;
+  content: string;
 }
 
 export interface ResourceMetrics {
@@ -108,11 +192,25 @@ export interface AIModelCatalogItem {
 
 export interface AIModelCatalogResponse {
   ollama_available: boolean;
+  embedded_available?: boolean;
   selected_model: string;
   nexus_managed_model: string | null;
   is_generating: boolean;
   active_generation_model: string | null;
   models: AIModelCatalogItem[];
+}
+
+export interface AIProviderStatus {
+  active_provider_id: 'ollama' | 'embedded' | 'mock';
+  active_display_name: string;
+  mode: 'auto' | 'embedded' | 'ollama' | 'mock';
+  ollama_available: boolean;
+  embedded_available?: boolean;
+  embedded_endpoint?: string;
+  is_mock_fallback: boolean;
+  is_generating: boolean;
+  active_generation_model?: string | null;
+  fallback_notice?: string | null;
 }
 
 export interface NexusBridge {
@@ -123,11 +221,17 @@ export interface NexusBridge {
     exitApp: () => void;
     minimizeApp: () => void;
     toggleCompanion: () => void;
+    enterMiniMode?: () => void;
+    enterMainMode?: () => void;
+    readClipboardText?: () => Promise<string>;
+    pickFileAndRead?: () => Promise<{ name?: string; path?: string; content?: string; truncated?: boolean; error?: string } | null>;
+    pickFolder?: () => Promise<string | null>;
   };
   companion: {
     onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
     setExpanded?: (expanded: boolean) => void;
+    reportBackgroundTask?: (task: BackgroundTaskState) => void;
   };
 }
 

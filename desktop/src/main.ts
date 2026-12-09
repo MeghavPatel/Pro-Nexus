@@ -1,7 +1,19 @@
-import { app, BrowserWindow, ipcMain, Menu, screen } from 'electron';
+import {
+  app,
+  BrowserWindow,
+  clipboard,
+  dialog,
+  globalShortcut,
+  ipcMain,
+  Menu,
+  nativeImage,
+  screen,
+  Tray,
+} from 'electron';
 import crypto from 'crypto';
 import path from 'path';
 import fs from 'fs';
+import zlib from 'zlib';
 import { pathToFileURL } from 'url';
 import { ProcessManager } from './processManager';
 
@@ -9,12 +21,23 @@ delete process.env.ELECTRON_RUN_AS_NODE;
 
 let mainWindow: BrowserWindow | null = null;
 let companionWindow: BrowserWindow | null = null;
+let tray: Tray | null = null;
 let isExplicitQuitting = false;
+let latestBackgroundTask: Record<string, any> = {
+  active: false,
+  title: 'NEXUS Ready',
+  detail: 'Background companion standby',
+  progress: 0,
+  status: 'idle',
+};
+
 const processMgr = new ProcessManager();
 const SESSION_TOKEN = crypto.randomBytes(32).toString('hex');
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..');
 const DIST_INDEX_PATH = path.join(ROOT_DIR, 'frontend', 'dist', 'index.html');
+const ICON_PNG_PATH = path.join(ROOT_DIR, 'desktop', 'assets', 'nexus.png');
+const ICON_ICO_PATH = path.join(ROOT_DIR, 'desktop', 'assets', 'nexus.ico');
 const DIST_INDEX_URL = pathToFileURL(DIST_INDEX_PATH).href;
 const hasDist = fs.existsSync(DIST_INDEX_PATH);
 const isDev = process.env.NODE_ENV === 'development' || (!app.isPackaged && !hasDist);
@@ -22,8 +45,12 @@ const isDev = process.env.NODE_ENV === 'development' || (!app.isPackaged && !has
 function isTrustedUrl(url: string): boolean {
   const baseUrl = (url || '').split('#')[0];
   if (isDev) {
-    return baseUrl.startsWith('http://localhost:5173/') || baseUrl === 'http://localhost:5173'
-      || baseUrl.startsWith('http://127.0.0.1:5173/') || baseUrl === 'http://127.0.0.1:5173';
+    return (
+      baseUrl.startsWith('http://localhost:5173/') ||
+      baseUrl === 'http://localhost:5173' ||
+      baseUrl.startsWith('http://127.0.0.1:5173/') ||
+      baseUrl === 'http://127.0.0.1:5173'
+    );
   }
   if (process.platform === 'win32') {
     return baseUrl.toLowerCase() === DIST_INDEX_URL.toLowerCase();
@@ -60,19 +87,66 @@ function installNavigationGuards(win: BrowserWindow): void {
   });
 }
 
-const ALLOWED_COMPANION_ACTIONS = new Set(['voice_toggle', 'quick_prompt', 'open_main']);
+const ALLOWED_COMPANION_ACTIONS = new Set(['voice_toggle', 'quick_prompt', 'open_main', 'stop_task']);
 
-async function createMainWindow() {
+function pushCompanionState(extra?: Record<string, any>): void {
+  const payload = {
+    type: 'background_task',
+    ...latestBackgroundTask,
+    ...(extra || {}),
+  };
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.webContents.send('companion:state-update', payload);
+  }
+}
+
+/**
+ * Mutual Visibility Rule:
+ * NEVER show both Main App window and floating Grok Blob Mini Island at the same time.
+ * Mini Island is strictly for Mini Mode / background PC tasks when the Main App is hidden.
+ */
+async function enterMiniMode(): Promise<void> {
+  if (!companionWindow || companionWindow.isDestroyed()) {
+    await createCompanionWindow();
+  }
+  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
+    mainWindow.hide();
+  }
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.showInactive();
+    pushCompanionState();
+  }
+}
+
+async function enterMainMode(): Promise<void> {
+  if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
+    companionWindow.hide();
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) {
+      mainWindow.restore();
+    }
+    if (!mainWindow.isVisible()) {
+      mainWindow.show();
+    }
+    mainWindow.focus();
+  } else {
+    await createMainWindow();
+  }
+}
+
+async function createMainWindow(): Promise<void> {
   mainWindow = new BrowserWindow({
     width: 1280,
     height: 820,
     minWidth: 960,
-    minHeight: 640,
-    backgroundColor: '#0B0C10',
+    minHeight: 620,
+    backgroundColor: '#0B0D12',
     frame: true,
     titleBarStyle: 'default',
     autoHideMenuBar: true,
-    title: 'NEXUS — Local-First Personal AI OS',
+    icon: fs.existsSync(ICON_ICO_PATH) ? ICON_ICO_PATH : ICON_PNG_PATH,
+    title: 'NEXUS — Personal AI OS',
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -88,29 +162,39 @@ async function createMainWindow() {
   if (isDev) {
     await mainWindow.loadURL('http://localhost:5173');
   } else {
-    await mainWindow.loadFile(path.join(ROOT_DIR, 'frontend', 'dist', 'index.html'));
+    await mainWindow.loadFile(DIST_INDEX_PATH);
   }
 
   mainWindow.once('ready-to-show', () => {
+    // Keep companion hidden whenever main app opens
+    if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
+      companionWindow.hide();
+    }
     mainWindow?.show();
   });
 
+  mainWindow.on('minimize', () => {
+    // Show Grok Mini Island only if a background task is actively running while minimized
+    if (latestBackgroundTask.active && companionWindow && !companionWindow.isDestroyed()) {
+      companionWindow.showInactive();
+      pushCompanionState();
+    }
+  });
+
+  mainWindow.on('restore', () => {
+    if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
+      companionWindow.hide();
+    }
+  });
+
   mainWindow.on('close', (event) => {
-    // If explicit exit requested, allow window to close and destroy
     if (isExplicitQuitting) {
       return;
     }
-
-    // If companion is active and enabled, hide to companion instead of destroying window
-    if (companionWindow && !companionWindow.isDestroyed()) {
-      event.preventDefault();
-      mainWindow?.hide();
-      console.log('[Main] Main window hidden to Dynamic Island companion.');
-    } else {
-      // If companion is unavailable, full exit
-      isExplicitQuitting = true;
-      app.quit();
-    }
+    // Closing via window X hides to background Mini Mode if user keeps background companion ready;
+    // explicit Exit in UI or Tray Quit terminates completely.
+    event.preventDefault();
+    void enterMiniMode();
   });
 
   mainWindow.on('closed', () => {
@@ -118,27 +202,30 @@ async function createMainWindow() {
   });
 }
 
-async function createCompanionWindow() {
+async function createCompanionWindow(): Promise<void> {
   const primaryDisplay = screen.getPrimaryDisplay();
   const { width } = primaryDisplay.workAreaSize;
+  const startWidth = 272;
+  const startHeight = 60;
 
   companionWindow = new BrowserWindow({
-    width: 260,
-    height: 60,
-    x: Math.round((width - 260) / 2),
-    y: 20,
+    width: startWidth,
+    height: startHeight,
+    x: Math.round((width - startWidth) / 2),
+    y: 16,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
     resizable: false,
     skipTaskbar: true,
+    hasShadow: false,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: true,
     },
-    show: false,
+    show: false, // Hidden by default so Main App never overlaps with Blob!
   });
 
   installNavigationGuards(companionWindow);
@@ -146,18 +233,142 @@ async function createCompanionWindow() {
   if (isDev) {
     await companionWindow.loadURL('http://localhost:5173/#companion');
   } else {
-    await companionWindow.loadFile(
-      path.join(ROOT_DIR, 'frontend', 'dist', 'index.html'),
-      { hash: 'companion' }
-    );
+    await companionWindow.loadFile(DIST_INDEX_PATH, { hash: 'companion' });
   }
-
-  companionWindow.once('ready-to-show', () => {
-    companionWindow?.show();
-  });
 
   companionWindow.on('closed', () => {
     companionWindow = null;
+  });
+}
+
+function buildCosmicTrayPng(size: number = 16): Buffer {
+  const width = size;
+  const height = size;
+  const raw = Buffer.alloc(height * (1 + width * 4));
+  const cx = (width - 1) / 2;
+  const cy = (height - 1) / 2;
+  const radius = size * 0.44;
+
+  for (let y = 0; y < height; y++) {
+    const rowStart = y * (1 + width * 4);
+    raw[rowStart] = 0;
+    for (let x = 0; x < width; x++) {
+      const px = rowStart + 1 + x * 4;
+      const dx = x - cx;
+      const dy = y - cy;
+      const dist = Math.hypot(dx, dy);
+      if (dist > radius) {
+        raw[px] = 0;
+        raw[px + 1] = 0;
+        raw[px + 2] = 0;
+        raw[px + 3] = 0;
+        continue;
+      }
+
+      // Crisp iridescent rim and cosmic obsidian core
+      const rim = dist > radius - 1.5;
+      const leftEye = Math.hypot(x - (cx - 2.6), y - cy) < 1.35;
+      const rightEye = Math.hypot(x - (cx + 2.6), y - cy) < 1.35;
+      if (leftEye || rightEye) {
+        raw[px] = 240;
+        raw[px + 1] = 244;
+        raw[px + 2] = 255;
+        raw[px + 3] = 255;
+      } else if (rim) {
+        raw[px] = 139;
+        raw[px + 1] = 92;
+        raw[px + 2] = 246;
+        raw[px + 3] = 255;
+      } else {
+        raw[px] = 20;
+        raw[px + 1] = 22;
+        raw[px + 2] = 36;
+        raw[px + 3] = 255;
+      }
+    }
+  }
+
+  const crc32 = (buf: Buffer): number => {
+    let crc = 0xffffffff;
+    for (let i = 0; i < buf.length; i++) {
+      crc ^= buf[i];
+      for (let j = 0; j < 8; j++) {
+        crc = (crc >>> 1) ^ (crc & 1 ? 0xedb88320 : 0);
+      }
+    }
+    return (crc ^ 0xffffffff) >>> 0;
+  };
+
+  const chunk = (type: string, data: Buffer): Buffer => {
+    const len = Buffer.alloc(4);
+    len.writeUInt32BE(data.length, 0);
+    const typeBuf = Buffer.from(type, 'ascii');
+    const crcBuf = Buffer.alloc(4);
+    crcBuf.writeUInt32BE(crc32(Buffer.concat([typeBuf, data])), 0);
+    return Buffer.concat([len, typeBuf, data, crcBuf]);
+  };
+
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(width, 0);
+  ihdr.writeUInt32BE(height, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 6; // RGBA
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+
+  const idat = zlib.deflateSync(raw);
+  return Buffer.concat([
+    Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]),
+    chunk('IHDR', ihdr),
+    chunk('IDAT', idat),
+    chunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+function createTray(): void {
+  if (tray) return;
+  let icon = fs.existsSync(ICON_ICO_PATH)
+    ? nativeImage.createFromPath(ICON_ICO_PATH)
+    : nativeImage.createFromPath(ICON_PNG_PATH);
+  if (icon.isEmpty()) {
+    icon = nativeImage.createFromBuffer(buildCosmicTrayPng(16));
+  }
+  try {
+    tray = new Tray(icon.resize({ width: 16, height: 16 }));
+  } catch (err) {
+    console.warn('[Main] System tray unavailable in current session:', err);
+    return;
+  }
+  tray.setToolTip('NEXUS Personal AI OS (Alt+Space to toggle Mini Blob)');
+
+  const menu = Menu.buildFromTemplate([
+    {
+      label: 'Open NEXUS Workspace',
+      click: () => {
+        void enterMainMode();
+      },
+    },
+    {
+      label: 'Mini Dynamic Island (Background)',
+      click: () => {
+        void enterMiniMode();
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit NEXUS Cleanly',
+      click: async () => {
+        isExplicitQuitting = true;
+        await processMgr.stopAll();
+        app.quit();
+      },
+    },
+  ]);
+
+  tray.setContextMenu(menu);
+  tray.on('double-click', () => {
+    void enterMainMode();
   });
 }
 
@@ -187,7 +398,7 @@ ipcMain.handle('system:metrics', async (event) => {
   }
   try {
     const res = await fetch('http://127.0.0.1:8765/api/resources/metrics', {
-      headers: { 'X-NEXUS-Token': SESSION_TOKEN }
+      headers: { 'X-NEXUS-Token': SESSION_TOKEN },
     });
     return await res.json();
   } catch (err: any) {
@@ -195,10 +406,72 @@ ipcMain.handle('system:metrics', async (event) => {
   }
 });
 
+// Explicit user-triggered Clipboard & File/Folder Read-Only Helpers (never runs passively)
+ipcMain.handle('system:read-clipboard', (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC clipboard request');
+  }
+  return (clipboard.readText() || '').slice(0, 32768);
+});
+
+ipcMain.handle('dialog:pick-file', async (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC file request');
+  }
+  const owner = BrowserWindow.fromWebContents(event.sender) || mainWindow || undefined;
+  const result = owner
+    ? await dialog.showOpenDialog(owner, {
+        title: 'Choose a file to explain (Read-Only)',
+        properties: ['openFile'],
+      })
+    : await dialog.showOpenDialog({
+        title: 'Choose a file to explain (Read-Only)',
+        properties: ['openFile'],
+      });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+
+  const chosen = result.filePaths[0];
+  const raw = fs.readFileSync(chosen);
+  const maxBytes = 65536;
+  const slice = raw.subarray(0, maxBytes);
+  if (slice.includes(0)) {
+    return { error: 'Binary files are not supported. Choose a text or code file.' };
+  }
+  return {
+    name: path.basename(chosen),
+    path: chosen,
+    content: slice.toString('utf8'),
+    truncated: raw.length > maxBytes,
+  };
+});
+
+ipcMain.handle('dialog:pick-folder', async (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC folder request');
+  }
+  const owner = BrowserWindow.fromWebContents(event.sender) || mainWindow || undefined;
+  const result = owner
+    ? await dialog.showOpenDialog(owner, {
+        title: 'Select a local folder (Read-Only Project Helper)',
+        properties: ['openDirectory'],
+      })
+    : await dialog.showOpenDialog({
+        title: 'Select a local folder (Read-Only Project Helper)',
+        properties: ['openDirectory'],
+      });
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+  return result.filePaths[0];
+});
+
 ipcMain.on('app:exit', async (event) => {
   if (!isTrustedRendererFrame(event)) return;
   if (isExplicitQuitting) return;
-  console.log('[Main] Explicit app exit requested by user.');
   isExplicitQuitting = true;
   await processMgr.stopAll();
   app.quit();
@@ -209,18 +482,22 @@ ipcMain.on('app:minimize', (event) => {
   mainWindow?.minimize();
 });
 
+ipcMain.on('app:enter-mini-mode', (event) => {
+  if (!isTrustedRendererFrame(event)) return;
+  void enterMiniMode();
+});
+
+ipcMain.on('app:enter-main-mode', (event) => {
+  if (!isTrustedRendererFrame(event)) return;
+  void enterMainMode();
+});
+
 ipcMain.on('companion:toggle', (event) => {
   if (!isTrustedRendererFrame(event)) return;
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    if (mainWindow.isMinimized()) {
-      mainWindow.restore();
-    }
-    if (!mainWindow.isVisible()) {
-      mainWindow.show();
-    }
-    mainWindow.focus();
+  if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
+    void enterMainMode();
   } else {
-    createMainWindow();
+    void enterMiniMode();
   }
 });
 
@@ -230,13 +507,37 @@ ipcMain.on('companion:resize', (event, expanded: unknown) => {
   if (!companionWindow || companionWindow.isDestroyed()) return;
 
   const { width } = screen.getPrimaryDisplay().workAreaSize;
-  const targetWidth = expanded ? 340 : 260;
-  const targetHeight = expanded ? 128 : 60;
+  const targetWidth = expanded ? 364 : 272;
+  const targetHeight = expanded ? 156 : 60;
   const x = Math.round((width - targetWidth) / 2);
 
   companionWindow.setResizable(true);
-  companionWindow.setBounds({ x, y: 20, width: targetWidth, height: targetHeight });
+  companionWindow.setBounds({ x, y: 16, width: targetWidth, height: targetHeight });
   companionWindow.setResizable(false);
+});
+
+ipcMain.on('companion:background-task', (event, rawTask: unknown) => {
+  if (!isTrustedRendererFrame(event)) return;
+  if (!rawTask || typeof rawTask !== 'object') return;
+  const t = rawTask as Record<string, unknown>;
+
+  latestBackgroundTask = {
+    active: Boolean(t.active),
+    title: typeof t.title === 'string' ? t.title.slice(0, 100) : 'NEXUS Background Task',
+    detail: typeof t.detail === 'string' ? t.detail.slice(0, 160) : '',
+    progress: typeof t.progress === 'number' ? Math.max(0, Math.min(100, t.progress)) : 0,
+    status: typeof t.status === 'string' ? t.status : Boolean(t.active) ? 'running' : 'idle',
+  };
+
+  pushCompanionState();
+
+  // Only surface the Mini Dynamic Island automatically when main app is hidden/minimized!
+  const mainHiddenOrMinimized =
+    !mainWindow || mainWindow.isDestroyed() || !mainWindow.isVisible() || mainWindow.isMinimized();
+
+  if (latestBackgroundTask.active && mainHiddenOrMinimized && companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.showInactive();
+  }
 });
 
 ipcMain.on('companion:action', (event, rawData: unknown) => {
@@ -245,6 +546,11 @@ ipcMain.on('companion:action', (event, rawData: unknown) => {
 
   const candidate = rawData as { action?: unknown; payload?: unknown };
   if (typeof candidate.action !== 'string' || !ALLOWED_COMPANION_ACTIONS.has(candidate.action)) {
+    return;
+  }
+
+  if (candidate.action === 'open_main') {
+    void enterMainMode();
     return;
   }
 
@@ -258,6 +564,7 @@ ipcMain.on('companion:action', (event, rawData: unknown) => {
 
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send('companion:state-update', {
+      type: 'action',
       action: candidate.action,
       payload: safePayload,
     });
@@ -266,22 +573,34 @@ ipcMain.on('companion:action', (event, rawData: unknown) => {
 
 // App Lifecycle
 app.whenReady().then(async () => {
-  console.log('[Main] NEXUS Desktop Shell starting...');
   Menu.setApplicationMenu(null);
-  // 1. Supervise backend process with in-memory session token
   await processMgr.startBackend(ROOT_DIR, SESSION_TOKEN);
-  // 2. Create windows
   await createMainWindow();
   await createCompanionWindow();
+  createTray();
+
+  // Global hotkey Alt+Space toggles cleanly between Mini Dynamic Island & Main Window
+  try {
+    globalShortcut.register('Alt+Space', () => {
+      if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible() && !mainWindow.isMinimized()) {
+        void enterMiniMode();
+      } else {
+        void enterMainMode();
+      }
+    });
+  } catch (err) {
+    console.warn('[Main] Could not register Alt+Space shortcut:', err);
+  }
 
   app.on('activate', () => {
-    if (BrowserWindow.getAllWindows().length === 0) {
-      createMainWindow();
-    }
+    void enterMainMode();
   });
 });
 
-// Clean exit handlers
+app.on('will-quit', () => {
+  globalShortcut.unregisterAll();
+});
+
 app.on('before-quit', async () => {
   isExplicitQuitting = true;
   await processMgr.stopAll();

@@ -5,7 +5,13 @@ import {
   ProjectSpecification,
   MemoryItem,
   ResourceMetrics,
-  ResourceLimits
+  ResourceLimits,
+  ConversationSummary,
+  ConversationDetail,
+  ConversationSearchHit,
+  NoteItem,
+  WorkspaceTreeResponse,
+  WorkspaceFileReadResponse
 } from '../types';
 
 const API_BASE = 'http://127.0.0.1:8765/api';
@@ -148,12 +154,28 @@ export const api = {
       if (query) params.append('query', query);
       return safeFetch<MemoryItem[]>(`${API_BASE}/memory/list?${params.toString()}`, undefined, []);
     },
-    add: (item: { category: string; key: string; content: string; project_id?: string; source?: string }) =>
-      safeFetch<any>(`${API_BASE}/memory/add`, {
+    add: async (item: { category: string; key: string; content: string; project_id?: string; source?: string }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`${API_BASE}/memory/add`, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        headers,
         body: JSON.stringify(item)
-      }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    update: async (id: string, content: string, confidence: number = 1.0) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`${API_BASE}/memory/${encodeURIComponent(id)}`, {
+        method: 'PUT',
+        headers,
+        body: JSON.stringify({ content, confidence })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
     delete: (id: string) =>
       safeFetch<any>(`${API_BASE}/memory/${id}`, { method: 'DELETE' })
   },
@@ -266,5 +288,101 @@ export const api = {
     },
     getHardware: () => safeFetch<any>(`${API_BASE}/ai/hardware`),
     getModels: () => safeFetch<any[]>(`${API_BASE}/ai/models`, undefined, [])
+  },
+
+  conversations: {
+    list: (limit: number = 50): Promise<ConversationSummary[]> =>
+      safeFetch<ConversationSummary[]>(`${API_BASE}/conversations?limit=${limit}`, undefined, []),
+    search: (query: string, limit: number = 25): Promise<ConversationSearchHit[]> => {
+      const params = new URLSearchParams({ q: query, limit: String(limit) });
+      return safeFetch<ConversationSearchHit[]>(`${API_BASE}/conversations/search?${params.toString()}`, undefined, []);
+    },
+    get: (id: string): Promise<ConversationDetail> =>
+      safeFetch<ConversationDetail>(`${API_BASE}/conversations/${encodeURIComponent(id)}`),
+    create: (title: string = 'New Chat', modelName?: string, projectId?: string): Promise<ConversationSummary> =>
+      safeFetch<ConversationSummary>(`${API_BASE}/conversations`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ title, model_name: modelName, project_id: projectId })
+      }),
+    appendMessage: (
+      conversationId: string,
+      payload: {
+        role: 'user' | 'assistant' | 'system';
+        content: string;
+        model_name?: string;
+        provider?: string;
+        tokens_per_second?: number;
+        eval_count?: number;
+      }
+    ) =>
+      safeFetch<any>(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}/messages`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }),
+    update: (conversationId: string, payload: { title?: string; archived?: boolean }) =>
+      safeFetch<ConversationSummary>(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }),
+    delete: (conversationId: string) =>
+      safeFetch<any>(`${API_BASE}/conversations/${encodeURIComponent(conversationId)}`, {
+        method: 'DELETE'
+      })
+  },
+
+  notes: {
+    list: (kind?: string, includeDone: boolean = true): Promise<NoteItem[]> => {
+      const params = new URLSearchParams();
+      if (kind) params.append('kind', kind);
+      params.append('include_done', String(includeDone));
+      return safeFetch<NoteItem[]>(`${API_BASE}/notes?${params.toString()}`, undefined, []);
+    },
+    getDue: (nowIso?: string): Promise<NoteItem[]> => {
+      const params = new URLSearchParams();
+      if (nowIso) params.append('now_iso', nowIso);
+      return safeFetch<NoteItem[]>(`${API_BASE}/notes/due?${params.toString()}`, undefined, []);
+    },
+    create: (payload: { kind: 'note' | 'todo' | 'reminder'; title: string; content?: string; remind_at?: string }) =>
+      safeFetch<NoteItem>(`${API_BASE}/notes`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }),
+    update: (id: string, payload: { title?: string; content?: string; is_done?: boolean; remind_at?: string }) =>
+      safeFetch<NoteItem>(`${API_BASE}/notes/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+      }),
+    delete: (id: string) =>
+      safeFetch<any>(`${API_BASE}/notes/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  workspace: {
+    tree: async (rootPath: string): Promise<WorkspaceTreeResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`${API_BASE}/workspace/tree`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ root_path: rootPath })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    read: async (rootPath: string, relativePath: string): Promise<WorkspaceFileReadResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`${API_BASE}/workspace/read`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ root_path: rootPath, relative_path: relativePath })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
   }
 };

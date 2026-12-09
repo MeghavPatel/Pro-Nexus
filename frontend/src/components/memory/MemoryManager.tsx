@@ -1,20 +1,25 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  Bell,
+  Check,
+  CheckSquare,
   Database,
-  Search,
-  Plus,
-  Trash2,
   Edit2,
+  Plus,
+  Search,
   ShieldAlert,
-  Tag,
-  Clock,
-  CheckCircle,
-  FileText
+  Square,
+  StickyNote,
+  Trash2,
+  X
 } from 'lucide-react';
 import { api } from '../../services/api';
-import { MemoryItem } from '../../types';
+import { MemoryItem, NoteItem } from '../../types';
 
 export const MemoryManager: React.FC = () => {
+  const [section, setSection] = useState<'memory' | 'notes'>('memory');
+
+  // Memory ("What I Learned") state
   const [memories, setMemories] = useState<MemoryItem[]>([]);
   const [selectedCategory, setSelectedCategory] = useState<string>('all');
   const [searchQuery, setSearchQuery] = useState('');
@@ -22,16 +27,25 @@ export const MemoryManager: React.FC = () => {
   const [newKey, setNewKey] = useState('');
   const [newContent, setNewContent] = useState('');
   const [newCategory, setNewCategory] = useState<MemoryItem['category']>('personal_preference');
-  const [conflictNotice, setConflictNotice] = useState<string | null>(null);
+  const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingContent, setEditingContent] = useState('');
+  const [notice, setNotice] = useState<{ text: string; tone: 'warn' | 'error' } | null>(null);
+
+  // Notes, To-Dos & Visible Reminders state
+  const [notes, setNotes] = useState<NoteItem[]>([]);
+  const [noteFilter, setNoteFilter] = useState<'all' | 'note' | 'todo' | 'reminder'>('all');
+  const [noteKind, setNoteKind] = useState<'note' | 'todo' | 'reminder'>('todo');
+  const [noteTitle, setNoteTitle] = useState('');
+  const [noteBody, setNoteBody] = useState('');
+  const [noteRemindAt, setNoteRemindAt] = useState('');
 
   const categories = [
     { id: 'all', label: 'All Tiers' },
-    { id: 'personal_preference', label: 'Personal Preferences' },
+    { id: 'personal_preference', label: 'Preferences' },
     { id: 'project_decision', label: 'Project Decisions' },
-    { id: 'confirmed_decision', label: 'Confirmed Decisions' },
-    { id: 'technical_doc', label: 'Technical Documentation' },
-    { id: 'task_history', label: 'Task History' },
-    { id: 'conversation_context', label: 'Conversation Context' },
+    { id: 'confirmed_decision', label: 'Confirmed' },
+    { id: 'technical_doc', label: 'Technical Docs' },
+    { id: 'conversation_context', label: 'Context' },
   ];
 
   const loadMemories = async () => {
@@ -40,215 +54,489 @@ export const MemoryManager: React.FC = () => {
     setMemories(data);
   };
 
-  useEffect(() => {
-    loadMemories();
-  }, [selectedCategory, searchQuery]);
-
-  const handleAdd = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!newKey || !newContent) return;
-
-    const res = await api.memory.add({
-      category: newCategory,
-      key: newKey,
-      content: newContent,
-      source: 'user_explicit'
-    });
-
-    if (res.conflict_resolved) {
-      setConflictNotice(`Previous value for "${newKey}" was archived to resolve conflict.`);
-      setTimeout(() => setConflictNotice(null), 5000);
-    }
-
-    setNewKey('');
-    setNewContent('');
-    setShowAddModal(false);
-    loadMemories();
+  const loadNotes = async () => {
+    const kind = noteFilter === 'all' ? undefined : noteFilter;
+    const data = await api.notes.list(kind, true);
+    setNotes(data);
   };
 
-  const handleDelete = async (id: string) => {
+  useEffect(() => {
+    if (section === 'memory') {
+      void loadMemories();
+    } else {
+      void loadNotes();
+    }
+  }, [section, selectedCategory, searchQuery, noteFilter]);
+
+  const showTempNotice = (text: string, tone: 'warn' | 'error' = 'warn') => {
+    setNotice({ text, tone });
+    setTimeout(() => setNotice(null), 5000);
+  };
+
+  const handleAddMemory = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newKey.trim() || !newContent.trim()) return;
+    try {
+      const res = await api.memory.add({
+        category: newCategory,
+        key: newKey.trim(),
+        content: newContent.trim(),
+        source: 'user_explicit',
+      });
+      if (res.conflict_resolved) {
+        showTempNotice(`Archived previous memory for "${newKey.trim()}" to resolve conflict.`, 'warn');
+      }
+      setNewKey('');
+      setNewContent('');
+      setShowAddModal(false);
+      await loadMemories();
+    } catch (err: any) {
+      showTempNotice(err.message || 'Could not store memory.', 'error');
+    }
+  };
+
+  const handleSaveEdit = async (id: string) => {
+    if (!editingContent.trim()) return;
+    try {
+      await api.memory.update(id, editingContent.trim());
+      setEditingId(null);
+      setEditingContent('');
+      await loadMemories();
+    } catch (err: any) {
+      showTempNotice(err.message || 'Could not update memory.', 'error');
+    }
+  };
+
+  const handleDeleteMemory = async (id: string) => {
     await api.memory.delete(id);
-    loadMemories();
+    await loadMemories();
+  };
+
+  const handleCreateNote = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!noteTitle.trim()) return;
+    await api.notes.create({
+      kind: noteKind,
+      title: noteTitle.trim(),
+      content: noteBody.trim(),
+      remind_at: noteKind === 'reminder' && noteRemindAt ? noteRemindAt : undefined,
+    });
+    setNoteTitle('');
+    setNoteBody('');
+    setNoteRemindAt('');
+    await loadNotes();
+  };
+
+  const handleToggleNote = async (item: NoteItem) => {
+    await api.notes.update(item.id, { is_done: item.is_done === 0 });
+    await loadNotes();
+  };
+
+  const handleDeleteNote = async (id: string) => {
+    await api.notes.delete(id);
+    await loadNotes();
   };
 
   return (
-    <div className="h-full overflow-y-auto p-6 max-w-5xl mx-auto space-y-6 select-none">
-      {/* Header */}
-      <div className="flex items-center justify-between pb-4 border-b border-surface-border">
-        <div>
-          <div className="flex items-center gap-2 text-lavender">
-            <Database className="w-5 h-5" />
-            <h1 className="text-lg font-semibold text-nexus-text">Multi-Tier Memory Engine</h1>
-          </div>
-          <p className="text-xs text-nexus-muted pt-1">
-            Strict isolation between personal preferences, confirmed decisions, and technical documentation.
-          </p>
-        </div>
-
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="flex items-center gap-2 px-4 py-2 rounded-xl bg-lavender text-obsidian-400 font-semibold text-xs hover:bg-lavender-light transition-all shadow-sm"
-        >
-          <Plus className="w-4 h-4" />
-          <span>Add Explicit Memory</span>
-        </button>
-      </div>
-
-      {/* Conflict Notice Toast */}
-      {conflictNotice && (
-        <div className="flex items-center gap-2 p-3 rounded-xl bg-amber-400/10 border border-amber-400/30 text-amber-300 text-xs">
-          <ShieldAlert className="w-4 h-4 shrink-0" />
-          <span>{conflictNotice}</span>
-        </div>
-      )}
-
-      {/* Category Tabs & Search Bar */}
-      <div className="flex flex-col md:flex-row items-center justify-between gap-3">
-        {/* Category Pills */}
-        <div className="flex items-center gap-1.5 overflow-x-auto w-full md:w-auto pb-1">
-          {categories.map((c) => (
+    <div className="h-full overflow-y-auto p-6 bg-[#0B0D12] select-none">
+      <div className="max-w-4xl mx-auto space-y-5">
+        {/* Top Section Header + Tabs */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.07]">
+          <div className="flex items-center gap-2 bg-[#131722] p-1 rounded-xl border border-white/[0.08]">
             <button
-              key={c.id}
-              onClick={() => setSelectedCategory(c.id)}
-              className={`px-3 py-1.5 rounded-lg text-xs font-medium whitespace-nowrap transition-all ${
-                selectedCategory === c.id
-                  ? 'bg-lavender/20 text-lavender border border-lavender/30'
-                  : 'text-nexus-muted hover:text-nexus-text hover:bg-white/5 border border-transparent'
+              type="button"
+              onClick={() => setSection('memory')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                section === 'memory'
+                  ? 'bg-white/[0.1] text-white'
+                  : 'text-slate-400 hover:text-slate-200'
               }`}
             >
-              {c.label}
+              <Database className="w-3.5 h-3.5" />
+              <span>What I Learned</span>
             </button>
-          ))}
-        </div>
-
-        {/* Search */}
-        <div className="relative w-full md:w-64">
-          <Search className="w-3.5 h-3.5 absolute left-3 top-1/2 -translate-y-1/2 text-nexus-muted" />
-          <input
-            type="text"
-            placeholder="Search memory keys or contents..."
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            className="w-full bg-surface-elevated border border-surface-border rounded-xl pl-9 pr-3 py-1.5 text-xs text-nexus-text focus:outline-none focus:border-lavender"
-          />
-        </div>
-      </div>
-
-      {/* Memory Cards Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {memories.length === 0 ? (
-          <div className="col-span-2 text-center py-12 border border-dashed border-surface-border rounded-2xl">
-            <Database className="w-8 h-8 mx-auto text-nexus-dim mb-2" />
-            <p className="text-xs text-nexus-muted">No memory entries found in this tier.</p>
+            <button
+              type="button"
+              onClick={() => setSection('notes')}
+              className={`flex items-center gap-2 px-3.5 py-1.5 rounded-lg text-xs font-medium transition-colors ${
+                section === 'notes'
+                  ? 'bg-white/[0.1] text-white'
+                  : 'text-slate-400 hover:text-slate-200'
+              }`}
+            >
+              <CheckSquare className="w-3.5 h-3.5" />
+              <span>Notes & Reminders</span>
+            </button>
           </div>
-        ) : (
-          memories.map((m) => (
-            <div
-              key={m.id}
-              className="bg-surface-elevated/80 border border-surface-border hover:border-surface-border-active rounded-xl p-4 space-y-2.5 transition-all"
+
+          {section === 'memory' && (
+            <button
+              type="button"
+              onClick={() => setShowAddModal(true)}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-200 hover:bg-white text-slate-950 font-semibold text-xs transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>Add Memory</span>
+            </button>
+          )}
+        </div>
+
+        {notice && (
+          <div
+            className={`flex items-center justify-between gap-2 p-3 rounded-xl border text-xs ${
+              notice.tone === 'error'
+                ? 'bg-red-500/10 border-red-500/30 text-red-200'
+                : 'bg-amber-500/10 border-amber-500/30 text-amber-200'
+            }`}
+          >
+            <div className="flex items-center gap-2">
+              <ShieldAlert className="w-4 h-4 shrink-0" />
+              <span>{notice.text}</span>
+            </div>
+            <button type="button" onClick={() => setNotice(null)}>
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
+
+        {/* TAB 1: WHAT I LEARNED (Editable / Deletable Memory) */}
+        {section === 'memory' && (
+          <div className="space-y-4">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="relative flex-1 min-w-[200px]">
+                <Search className="w-3.5 h-3.5 text-slate-500 absolute left-3 top-1/2 -translate-y-1/2" />
+                <input
+                  type="text"
+                  value={searchQuery}
+                  onChange={(e) => setSearchQuery(e.target.value)}
+                  placeholder="Search remembered items..."
+                  className="w-full h-9 pl-9 pr-3 rounded-lg bg-[#131722] border border-white/[0.08] text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-white/25"
+                />
+              </div>
+
+              <div className="flex items-center gap-1 flex-wrap">
+                {categories.map((cat) => (
+                  <button
+                    key={cat.id}
+                    type="button"
+                    onClick={() => setSelectedCategory(cat.id)}
+                    className={`px-2.5 py-1.5 rounded-lg text-[11px] font-medium transition-colors ${
+                      selectedCategory === cat.id
+                        ? 'bg-white/[0.1] text-white border border-white/15'
+                        : 'text-slate-400 hover:text-slate-200 bg-[#131722] border border-white/[0.06]'
+                    }`}
+                  >
+                    {cat.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+
+            {memories.length === 0 ? (
+              <div className="nexus-card rounded-xl p-10 text-center space-y-2">
+                <Database className="w-7 h-7 mx-auto text-slate-600" />
+                <p className="text-xs text-slate-400">No active memories in this view yet.</p>
+                <p className="text-[11px] text-slate-500">
+                  Every stored preference or decision stays visible here so you can edit or delete it anytime.
+                </p>
+              </div>
+            ) : (
+              <div className="space-y-2.5">
+                {memories.map((item) => {
+                  const isEditing = editingId === item.id;
+                  return (
+                    <div
+                      key={item.id}
+                      className="nexus-card rounded-xl p-4 flex items-start justify-between gap-4"
+                    >
+                      <div className="flex-1 min-w-0 space-y-1.5">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span className="text-xs font-semibold text-slate-100">{item.key}</span>
+                          <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/[0.05] text-slate-400 border border-white/[0.07]">
+                            {item.category}
+                          </span>
+                          <span className="text-[10px] text-slate-500">source: {item.source}</span>
+                        </div>
+
+                        {isEditing ? (
+                          <div className="space-y-2 pt-1">
+                            <textarea
+                              rows={2}
+                              value={editingContent}
+                              onChange={(e) => setEditingContent(e.target.value)}
+                              className="w-full rounded-lg bg-[#0B0D12] border border-white/15 p-2 text-xs text-slate-100 focus:outline-none"
+                            />
+                            <div className="flex items-center gap-2">
+                              <button
+                                type="button"
+                                onClick={() => void handleSaveEdit(item.id)}
+                                className="flex items-center gap-1 px-2.5 py-1 rounded-md bg-emerald-500/20 text-emerald-300 border border-emerald-500/30 text-[11px] font-medium"
+                              >
+                                <Check className="w-3 h-3" /> Save
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setEditingId(null)}
+                                className="px-2.5 py-1 rounded-md text-slate-400 hover:text-white text-[11px]"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          </div>
+                        ) : (
+                          <p className="text-xs text-slate-300 leading-relaxed whitespace-pre-wrap">
+                            {item.content}
+                          </p>
+                        )}
+                      </div>
+
+                      {!isEditing && (
+                        <div className="flex items-center gap-1 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setEditingId(item.id);
+                              setEditingContent(item.content);
+                            }}
+                            className="p-1.5 text-slate-400 hover:text-white hover:bg-white/[0.06] rounded-lg transition-colors"
+                            title="Edit memory"
+                          >
+                            <Edit2 className="w-3.5 h-3.5" />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteMemory(item.id)}
+                            className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+                            title="Delete memory"
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* TAB 2: NOTES, TO-DOS & VISIBLE REMINDERS */}
+        {section === 'notes' && (
+          <div className="space-y-4">
+            <form onSubmit={handleCreateNote} className="nexus-card rounded-xl p-4 space-y-3">
+              <div className="flex flex-wrap items-center gap-2">
+                {(['todo', 'note', 'reminder'] as const).map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    onClick={() => setNoteKind(k)}
+                    className={`px-3 py-1 rounded-lg text-[11px] font-medium capitalize transition-colors ${
+                      noteKind === k
+                        ? 'bg-white/[0.12] text-white border border-white/15'
+                        : 'text-slate-400 hover:text-slate-200 bg-[#0B0D12] border border-white/[0.06]'
+                    }`}
+                  >
+                    {k}
+                  </button>
+                ))}
+                <span className="text-[11px] text-slate-500 ml-auto">
+                  Reminders are always visible & logged (no silent alerts)
+                </span>
+              </div>
+
+              <div className="grid grid-cols-1 md:grid-cols-3 gap-2.5">
+                <input
+                  type="text"
+                  value={noteTitle}
+                  onChange={(e) => setNoteTitle(e.target.value)}
+                  placeholder={`New ${noteKind} title...`}
+                  className="md:col-span-2 h-9 px-3 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none focus:border-white/25"
+                />
+                {noteKind === 'reminder' ? (
+                  <input
+                    type="datetime-local"
+                    value={noteRemindAt}
+                    onChange={(e) => setNoteRemindAt(e.target.value)}
+                    className="h-9 px-3 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs text-slate-200 focus:outline-none focus:border-white/25"
+                  />
+                ) : (
+                  <button
+                    type="submit"
+                    disabled={!noteTitle.trim()}
+                    className="h-9 rounded-lg bg-slate-200 hover:bg-white disabled:opacity-35 text-slate-950 font-semibold text-xs transition-colors"
+                  >
+                    Save {noteKind}
+                  </button>
+                )}
+              </div>
+
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  value={noteBody}
+                  onChange={(e) => setNoteBody(e.target.value)}
+                  placeholder="Optional details..."
+                  className="flex-1 h-9 px-3 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-white/25"
+                />
+                {noteKind === 'reminder' && (
+                  <button
+                    type="submit"
+                    disabled={!noteTitle.trim()}
+                    className="h-9 px-4 rounded-lg bg-slate-200 hover:bg-white disabled:opacity-35 text-slate-950 font-semibold text-xs transition-colors"
+                  >
+                    Save Reminder
+                  </button>
+                )}
+              </div>
+            </form>
+
+            {/* Filter strip */}
+            <div className="flex items-center gap-1.5">
+              {(['all', 'todo', 'note', 'reminder'] as const).map((f) => (
+                <button
+                  key={f}
+                  type="button"
+                  onClick={() => setNoteFilter(f)}
+                  className={`px-3 py-1 rounded-lg text-[11px] font-medium capitalize ${
+                    noteFilter === f
+                      ? 'bg-white/[0.1] text-white border border-white/15'
+                      : 'text-slate-400 hover:text-slate-200 bg-[#131722] border border-white/[0.06]'
+                  }`}
+                >
+                  {f === 'all' ? 'All Items' : `${f}s`}
+                </button>
+              ))}
+            </div>
+
+            {notes.length === 0 ? (
+              <div className="nexus-card rounded-xl p-10 text-center space-y-2">
+                <StickyNote className="w-7 h-7 mx-auto text-slate-600" />
+                <p className="text-xs text-slate-400">No notes, to-dos, or reminders saved yet.</p>
+              </div>
+            ) : (
+              <div className="space-y-2">
+                {notes.map((item) => (
+                  <div
+                    key={item.id}
+                    className="nexus-card rounded-xl p-3.5 flex items-center justify-between gap-3"
+                  >
+                    <div className="flex items-start gap-3 min-w-0">
+                      <button
+                        type="button"
+                        onClick={() => void handleToggleNote(item)}
+                        className="mt-0.5 text-slate-400 hover:text-emerald-400 transition-colors shrink-0"
+                        title={item.is_done ? 'Mark active' : 'Mark done'}
+                      >
+                        {item.is_done ? (
+                          <CheckSquare className="w-4 h-4 text-emerald-400" />
+                        ) : (
+                          <Square className="w-4 h-4" />
+                        )}
+                      </button>
+
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2 flex-wrap">
+                          <span
+                            className={`text-xs font-medium ${
+                              item.is_done ? 'line-through text-slate-500' : 'text-slate-100'
+                            }`}
+                          >
+                            {item.title}
+                          </span>
+                          <span className="text-[10px] font-mono px-1.5 py-0.5 rounded bg-white/[0.05] text-slate-400 uppercase">
+                            {item.kind}
+                          </span>
+                          {item.remind_at && (
+                            <span className="flex items-center gap-1 text-[10px] text-amber-300 bg-amber-500/10 border border-amber-500/20 px-2 py-0.5 rounded-full">
+                              <Bell className="w-2.5 h-2.5" />
+                              {item.remind_at.replace('T', ' ')}
+                            </span>
+                          )}
+                        </div>
+                        {item.content && (
+                          <p className="text-[11.5px] text-slate-400 mt-1">{item.content}</p>
+                        )}
+                      </div>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteNote(item.id)}
+                      className="p-1.5 text-slate-500 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors shrink-0"
+                      title="Delete item"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Add Memory Modal */}
+        {showAddModal && (
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+            <form
+              onSubmit={handleAddMemory}
+              className="bg-[#131722] border border-white/[0.1] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
             >
               <div className="flex items-center justify-between">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-lavender px-2 py-0.5 rounded bg-lavender/10 border border-lavender/20">
-                  {m.category.replace('_', ' ')}
-                </span>
-                <button
-                  onClick={() => handleDelete(m.id)}
-                  className="p-1 text-nexus-dim hover:text-red-400 transition-colors"
-                  title="Delete memory"
-                >
-                  <Trash2 className="w-3.5 h-3.5" />
+                <h3 className="text-sm font-semibold text-slate-100">Add Explicit Memory</h3>
+                <button type="button" onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-white">
+                  <X className="w-4 h-4" />
                 </button>
               </div>
 
-              <div>
-                <h3 className="text-xs font-semibold text-nexus-text font-mono">{m.key}</h3>
-                <p className="text-xs text-nexus-muted pt-1 leading-relaxed">{m.content}</p>
-              </div>
-
-              <div className="flex items-center justify-between text-[10px] text-nexus-dim pt-2 border-t border-white/5">
-                <span className="flex items-center gap-1">
-                  <Tag className="w-3 h-3" /> Source: {m.source}
-                </span>
-                <span className="flex items-center gap-1">
-                  <CheckCircle className="w-3 h-3 text-emerald-400" /> Confidence: {Math.round(m.confidence * 100)}%
-                </span>
-              </div>
-            </div>
-          ))
-        )}
-      </div>
-
-      {/* Add Memory Modal */}
-      {showAddModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={handleAdd}
-            className="bg-obsidian-100 border border-surface-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl"
-          >
-            <h2 className="text-sm font-semibold text-nexus-text flex items-center gap-2">
-              <Plus className="w-4 h-4 text-lavender" /> Add Memory Item
-            </h2>
-
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs text-nexus-muted block mb-1">Memory Tier / Category</label>
+              <div className="space-y-3">
                 <select
                   value={newCategory}
-                  onChange={(e) => setNewCategory(e.target.value as any)}
-                  className="w-full bg-obsidian-300 border border-surface-border rounded-lg px-3 py-2 text-xs text-nexus-text focus:outline-none focus:border-lavender"
+                  onChange={(e) => setNewCategory(e.target.value as MemoryItem['category'])}
+                  className="w-full h-9 px-3 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs text-slate-200 focus:outline-none"
                 >
                   <option value="personal_preference">Personal Preference</option>
                   <option value="project_decision">Project Decision</option>
                   <option value="confirmed_decision">Confirmed Decision</option>
-                  <option value="technical_doc">Technical Documentation</option>
-                  <option value="task_history">Task History</option>
-                  <option value="conversation_context">Conversation Context</option>
+                  <option value="technical_doc">Technical Doc</option>
                 </select>
-              </div>
 
-              <div>
-                <label className="text-xs text-nexus-muted block mb-1">Key Identifier</label>
                 <input
                   type="text"
-                  placeholder="e.g. preferred_color_palette or default_database"
                   value={newKey}
                   onChange={(e) => setNewKey(e.target.value)}
-                  className="w-full bg-obsidian-300 border border-surface-border rounded-lg px-3 py-2 text-xs text-nexus-text focus:outline-none focus:border-lavender"
-                  required
+                  placeholder="Key (e.g., preferred_language)"
+                  className="w-full h-9 px-3 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
                 />
-              </div>
 
-              <div>
-                <label className="text-xs text-nexus-muted block mb-1">Content / Rule Value</label>
                 <textarea
                   rows={3}
-                  placeholder="Describe the exact decision or preference..."
                   value={newContent}
                   onChange={(e) => setNewContent(e.target.value)}
-                  className="w-full bg-obsidian-300 border border-surface-border rounded-lg px-3 py-2 text-xs text-nexus-text focus:outline-none focus:border-lavender resize-none"
-                  required
+                  placeholder="Value to remember (API tokens/keys are automatically blocked)..."
+                  className="w-full p-3 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
                 />
               </div>
-            </div>
 
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowAddModal(false)}
-                className="px-4 py-2 rounded-lg text-xs font-medium text-nexus-muted hover:text-nexus-text hover:bg-white/5"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg text-xs font-medium bg-lavender text-obsidian-400 font-semibold hover:bg-lavender-light"
-              >
-                Save Memory
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="px-3.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-white/[0.06]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 rounded-lg bg-slate-200 hover:bg-white text-slate-950 font-semibold text-xs"
+                >
+                  Save Memory
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

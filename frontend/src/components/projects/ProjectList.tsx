@@ -1,26 +1,45 @@
-import React, { useState, useEffect } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
+  ArrowRight,
+  Code2,
+  FileCode2,
   FolderGit2,
+  FolderOpen,
   Plus,
-  ExternalLink,
-  Calendar,
-  CheckCircle2,
-  Clock,
-  ArrowRight
+  Send,
+  Sparkles,
+  X
 } from 'lucide-react';
 import { api } from '../../services/api';
-import { Project } from '../../types';
+import {
+  Project,
+  WorkspaceFileEntry,
+  WorkspaceFileReadResponse
+} from '../../types';
 
 interface ProjectListProps {
   onSelectProject: (p: Project) => void;
   onStartDiscovery: () => void;
+  onAskCodeQuestion?: (prompt: string) => void;
 }
 
-export const ProjectList: React.FC<ProjectListProps> = ({ onSelectProject, onStartDiscovery }) => {
+export const ProjectList: React.FC<ProjectListProps> = ({
+  onSelectProject,
+  onStartDiscovery,
+  onAskCodeQuestion,
+}) => {
   const [projects, setProjects] = useState<Project[]>([]);
   const [showCreateModal, setShowCreateModal] = useState(false);
   const [projectName, setProjectName] = useState('');
   const [projectDesc, setProjectDesc] = useState('');
+
+  // Read-only local project folder helper
+  const [folderPath, setFolderPath] = useState('');
+  const [files, setFiles] = useState<WorkspaceFileEntry[]>([]);
+  const [selectedFile, setSelectedFile] = useState<WorkspaceFileReadResponse | null>(null);
+  const [codeQuestion, setCodeQuestion] = useState('');
+  const [folderError, setFolderError] = useState<string | null>(null);
+  const [loadingFolder, setLoadingFolder] = useState(false);
 
   const loadProjects = async () => {
     const list = await api.projects.list();
@@ -28,153 +47,281 @@ export const ProjectList: React.FC<ProjectListProps> = ({ onSelectProject, onSta
   };
 
   useEffect(() => {
-    loadProjects();
+    void loadProjects();
   }, []);
 
   const handleCreate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!projectName) return;
-    await api.projects.create(projectName, projectDesc);
+    if (!projectName.trim()) return;
+    await api.projects.create(projectName.trim(), projectDesc.trim());
     setProjectName('');
     setProjectDesc('');
     setShowCreateModal(false);
-    loadProjects();
+    await loadProjects();
+  };
+
+  const inspectFolder = async (pathToOpen: string) => {
+    if (!pathToOpen.trim()) return;
+    setFolderError(null);
+    setLoadingFolder(true);
+    setSelectedFile(null);
+    try {
+      const tree = await api.workspace.tree(pathToOpen.trim());
+      setFolderPath(tree.root_path);
+      setFiles(tree.files);
+    } catch (err: any) {
+      setFolderError(err.message || 'Could not inspect folder.');
+      setFiles([]);
+    } finally {
+      setLoadingFolder(false);
+    }
+  };
+
+  const handlePickFolder = async () => {
+    if (window.nexusAPI?.system?.pickFolder) {
+      const picked = await window.nexusAPI.system.pickFolder();
+      if (picked) {
+        await inspectFolder(picked);
+      }
+    }
+  };
+
+  const handleSelectFile = async (relPath: string) => {
+    if (!folderPath) return;
+    setFolderError(null);
+    try {
+      const res = await api.workspace.read(folderPath, relPath);
+      setSelectedFile(res);
+    } catch (err: any) {
+      setFolderError(err.message || 'Could not read file.');
+    }
+  };
+
+  const handleSendToCodingAI = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!selectedFile || !onAskCodeQuestion) return;
+    const question =
+      codeQuestion.trim() || 'Explain what this file does and highlight any potential improvements or bugs.';
+    const fullPrompt =
+      `[Read-Only Folder: ${folderPath}]\n` +
+      `[File: ${selectedFile.relative_path}]\n\n` +
+      `\`\`\`\n${selectedFile.content}\n\`\`\`\n\n${question}`;
+    setCodeQuestion('');
+    onAskCodeQuestion(fullPrompt);
   };
 
   return (
-    <div className="h-full overflow-y-auto p-6 max-w-5xl mx-auto space-y-6 select-none">
-      {/* Header */}
-      <div className="flex items-center justify-between pb-4 border-b border-surface-border">
-        <div>
-          <div className="flex items-center gap-2 text-lavender">
-            <FolderGit2 className="w-5 h-5" />
-            <h1 className="text-lg font-semibold text-nexus-text">Managed Software Projects</h1>
+    <div className="h-full overflow-y-auto p-6 bg-[#0B0D12] select-none">
+      <div className="max-w-5xl mx-auto space-y-6">
+        {/* Header */}
+        <div className="flex flex-wrap items-center justify-between gap-3 pb-4 border-b border-white/[0.07]">
+          <div>
+            <div className="flex items-center gap-2 text-slate-100">
+              <FolderGit2 className="w-4 h-4 text-slate-400" />
+              <h1 className="text-base font-semibold">Projects & Read-Only Code Helper</h1>
+            </div>
+            <p className="text-xs text-slate-500 mt-0.5">
+              Manage workspace specs or inspect a chosen code folder read-only.
+            </p>
           </div>
-          <p className="text-xs text-nexus-muted pt-1">
-            Local projects, architectural specifications, confirmed requirements, and roadmap stages.
-          </p>
-        </div>
 
-        <div className="flex items-center gap-2">
-          <button
-            onClick={onStartDiscovery}
-            className="flex items-center gap-1.5 px-3.5 py-2 rounded-xl bg-obsidian-300 hover:bg-obsidian-400 text-nexus-text border border-surface-border text-xs font-medium transition-all"
-          >
-            <span>Run Discovery</span>
-          </button>
-          <button
-            onClick={() => setShowCreateModal(true)}
-            className="flex items-center gap-2 px-4 py-2 rounded-xl bg-lavender text-obsidian-400 font-semibold text-xs hover:bg-lavender-light transition-all shadow-sm"
-          >
-            <Plus className="w-4 h-4" />
-            <span>New Project</span>
-          </button>
-        </div>
-      </div>
-
-      {/* Projects Grid */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {projects.length === 0 ? (
-          <div className="col-span-2 text-center py-12 border border-dashed border-surface-border rounded-2xl space-y-3">
-            <FolderGit2 className="w-8 h-8 mx-auto text-nexus-dim" />
-            <p className="text-xs text-nexus-muted">No managed projects yet.</p>
+          <div className="flex items-center gap-2">
             <button
+              type="button"
               onClick={onStartDiscovery}
-              className="inline-flex items-center gap-1.5 px-4 py-2 rounded-xl bg-lavender/20 text-lavender border border-lavender/30 text-xs font-semibold"
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#131722] hover:bg-[#191E2C] border border-white/[0.08] text-xs text-slate-200 transition-colors"
             >
-              Start Adaptive Discovery
+              <Sparkles className="w-3.5 h-3.5 text-slate-400" />
+              <span>Discovery</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowCreateModal(true)}
+              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-200 hover:bg-white text-slate-950 font-semibold text-xs transition-colors"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              <span>New Project</span>
             </button>
           </div>
-        ) : (
-          projects.map((p) => (
-            <div
-              key={p.id}
-              onClick={() => onSelectProject(p)}
-              className="bg-surface-elevated/80 border border-surface-border hover:border-lavender/40 rounded-xl p-5 space-y-3 transition-all cursor-pointer group"
-            >
-              <div className="flex items-center justify-between">
-                <span className="text-[10px] font-mono uppercase tracking-wider text-lavender px-2 py-0.5 rounded bg-lavender/10 border border-lavender/20">
-                  {p.status}
-                </span>
-                <ArrowRight className="w-4 h-4 text-nexus-dim group-hover:text-lavender group-hover:translate-x-1 transition-all" />
+        </div>
+
+        {/* Read-Only Folder Code Helper */}
+        <div className="nexus-card rounded-2xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <Code2 className="w-4 h-4 text-cyan-300" />
+              <h2 className="text-xs font-semibold text-slate-100">Read-Only Project Folder Helper</h2>
+            </div>
+
+            <div className="flex items-center gap-2 flex-1 max-w-lg">
+              <input
+                type="text"
+                value={folderPath}
+                onChange={(e) => setFolderPath(e.target.value)}
+                placeholder="Choose or paste a folder path..."
+                className="flex-1 h-8 px-3 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none"
+              />
+              {window.nexusAPI?.system?.pickFolder && (
+                <button
+                  type="button"
+                  onClick={() => void handlePickFolder()}
+                  className="flex items-center gap-1.5 h-8 px-3 rounded-lg bg-[#191E2C] hover:bg-[#22283A] border border-white/10 text-xs text-slate-200 shrink-0"
+                >
+                  <FolderOpen className="w-3.5 h-3.5" />
+                  <span>Browse</span>
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => void inspectFolder(folderPath)}
+                disabled={!folderPath.trim() || loadingFolder}
+                className="h-8 px-3 rounded-lg bg-slate-200 hover:bg-white disabled:opacity-35 text-slate-950 text-xs font-semibold shrink-0"
+              >
+                {loadingFolder ? 'Reading...' : 'Open'}
+              </button>
+            </div>
+          </div>
+
+          {folderError && (
+            <p className="text-xs text-red-300 bg-red-500/10 border border-red-500/25 rounded-lg px-3 py-2">
+              {folderError}
+            </p>
+          )}
+
+          {files.length > 0 && (
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 pt-1">
+              <div className="bg-[#0B0D12] border border-white/[0.07] rounded-xl p-2 max-h-64 overflow-y-auto space-y-0.5">
+                {files.map((f) => (
+                  <button
+                    key={f.path}
+                    type="button"
+                    onClick={() => void handleSelectFile(f.path)}
+                    className={`w-full text-left px-2.5 py-1.5 rounded-lg text-[11.5px] font-mono flex items-center gap-2 truncate transition-colors ${
+                      selectedFile?.relative_path === f.path
+                        ? 'bg-white/[0.1] text-white'
+                        : 'text-slate-400 hover:text-slate-200 hover:bg-white/[0.04]'
+                    }`}
+                  >
+                    <FileCode2 className="w-3.5 h-3.5 shrink-0 opacity-70" />
+                    <span className="truncate">{f.path}</span>
+                  </button>
+                ))}
               </div>
 
-              <div>
-                <h3 className="text-sm font-semibold text-nexus-text group-hover:text-lavender transition-colors">
-                  {p.name}
-                </h3>
-                <p className="text-xs text-nexus-muted pt-1 line-clamp-2 leading-relaxed">
-                  {p.description || 'No initial description provided.'}
-                </p>
-              </div>
-
-              <div className="flex items-center justify-between text-[11px] text-nexus-dim pt-2 border-t border-white/5">
-                <span className="flex items-center gap-1">
-                  <Calendar className="w-3.5 h-3.5" /> Created {new Date(p.created_at || Date.now()).toLocaleDateString()}
-                </span>
-                {p.spec && (
-                  <span className="text-emerald-400 font-medium">Spec Attached</span>
+              <div className="md:col-span-2 flex flex-col gap-2">
+                {selectedFile ? (
+                  <>
+                    <div className="bg-[#0B0D12] border border-white/[0.07] rounded-xl p-3 max-h-48 overflow-auto font-mono text-[11.5px] text-slate-300 whitespace-pre">
+                      {selectedFile.content}
+                    </div>
+                    <form onSubmit={handleSendToCodingAI} className="flex items-center gap-2">
+                      <input
+                        type="text"
+                        value={codeQuestion}
+                        onChange={(e) => setCodeQuestion(e.target.value)}
+                        placeholder={`Ask NEXUS about ${selectedFile.relative_path}...`}
+                        className="flex-1 h-9 px-3 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs text-slate-100 placeholder:text-slate-500 focus:outline-none"
+                      />
+                      <button
+                        type="submit"
+                        className="flex items-center gap-1.5 h-9 px-3.5 rounded-lg bg-slate-200 hover:bg-white text-slate-950 font-semibold text-xs shrink-0"
+                      >
+                        <Send className="w-3.5 h-3.5" />
+                        <span>Ask AI</span>
+                      </button>
+                    </form>
+                  </>
+                ) : (
+                  <div className="h-48 rounded-xl border border-dashed border-white/[0.08] flex items-center justify-center text-xs text-slate-500">
+                    Click any file on the left to inspect read-only and ask NEXUS about it.
+                  </div>
                 )}
               </div>
             </div>
-          ))
-        )}
-      </div>
+          )}
+        </div>
 
-      {/* Create Modal */}
-      {showCreateModal && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <form
-            onSubmit={handleCreate}
-            className="bg-obsidian-100 border border-surface-border rounded-2xl max-w-md w-full p-6 space-y-4 shadow-2xl"
-          >
-            <h2 className="text-sm font-semibold text-nexus-text flex items-center gap-2">
-              <Plus className="w-4 h-4 text-lavender" /> Initialize New Project
-            </h2>
+        {/* Saved Managed Projects */}
+        <div className="space-y-3">
+          <h2 className="text-xs font-semibold uppercase tracking-wider text-slate-500">
+            Managed Projects ({projects.length})
+          </h2>
 
-            <div className="space-y-3">
-              <div>
-                <label className="text-xs text-nexus-muted block mb-1">Project Name</label>
+          {projects.length === 0 ? (
+            <div className="nexus-card rounded-xl p-8 text-center space-y-2">
+              <p className="text-xs text-slate-400">No managed projects yet.</p>
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
+              {projects.map((p) => (
+                <div
+                  key={p.id}
+                  onClick={() => onSelectProject(p)}
+                  className="nexus-card hover:border-white/20 rounded-xl p-4 space-y-2 cursor-pointer transition-colors group"
+                >
+                  <div className="flex items-center justify-between">
+                    <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-white/[0.05] text-slate-400 border border-white/[0.07]">
+                      {p.status}
+                    </span>
+                    <ArrowRight className="w-4 h-4 text-slate-500 group-hover:text-white transition-colors" />
+                  </div>
+                  <h3 className="text-sm font-semibold text-slate-100">{p.name}</h3>
+                  <p className="text-xs text-slate-400 line-clamp-2">
+                    {p.description || 'No description provided'}
+                  </p>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {showCreateModal && (
+          <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
+            <form
+              onSubmit={handleCreate}
+              className="bg-[#131722] border border-white/[0.1] rounded-2xl max-w-md w-full p-5 space-y-4 shadow-2xl"
+            >
+              <div className="flex items-center justify-between">
+                <h3 className="text-sm font-semibold text-slate-100">Create Project</h3>
+                <button type="button" onClick={() => setShowCreateModal(false)} className="text-slate-400 hover:text-white">
+                  <X className="w-4 h-4" />
+                </button>
+              </div>
+              <div className="space-y-3">
                 <input
                   type="text"
-                  placeholder="e.g. Nexus Core or Local Media Vault"
                   value={projectName}
                   onChange={(e) => setProjectName(e.target.value)}
-                  className="w-full bg-obsidian-300 border border-surface-border rounded-lg px-3 py-2 text-xs text-nexus-text focus:outline-none focus:border-lavender"
-                  required
+                  placeholder="Project name"
+                  className="w-full h-9 px-3 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs text-slate-100 focus:outline-none"
                 />
-              </div>
-
-              <div>
-                <label className="text-xs text-nexus-muted block mb-1">Description / Goals</label>
                 <textarea
                   rows={3}
-                  placeholder="Briefly state the goal of this software project..."
                   value={projectDesc}
                   onChange={(e) => setProjectDesc(e.target.value)}
-                  className="w-full bg-obsidian-300 border border-surface-border rounded-lg px-3 py-2 text-xs text-nexus-text focus:outline-none focus:border-lavender resize-none"
+                  placeholder="Brief description..."
+                  className="w-full p-3 rounded-lg bg-[#0B0D12] border border-white/[0.08] text-xs text-slate-100 focus:outline-none"
                 />
               </div>
-            </div>
-
-            <div className="flex items-center justify-end gap-3 pt-2">
-              <button
-                type="button"
-                onClick={() => setShowCreateModal(false)}
-                className="px-4 py-2 rounded-lg text-xs font-medium text-nexus-muted hover:text-nexus-text hover:bg-white/5"
-              >
-                Cancel
-              </button>
-              <button
-                type="submit"
-                className="px-4 py-2 rounded-lg text-xs font-medium bg-lavender text-obsidian-400 font-semibold hover:bg-lavender-light"
-              >
-                Create Project
-              </button>
-            </div>
-          </form>
-        </div>
-      )}
+              <div className="flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setShowCreateModal(false)}
+                  className="px-3.5 py-1.5 rounded-lg text-xs text-slate-300 hover:bg-white/[0.06]"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-1.5 rounded-lg bg-slate-200 hover:bg-white text-slate-950 font-semibold text-xs"
+                >
+                  Create
+                </button>
+              </div>
+            </form>
+          </div>
+        )}
+      </div>
     </div>
   );
 };

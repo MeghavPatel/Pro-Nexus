@@ -1,5 +1,21 @@
 import { contextBridge, ipcRenderer } from 'electron';
 
+export interface BackgroundTaskPayload {
+  active: boolean;
+  title?: string;
+  detail?: string;
+  progress?: number;
+  status?: 'running' | 'done' | 'error';
+}
+
+export interface PickedFileResult {
+  name?: string;
+  path?: string;
+  content?: string;
+  truncated?: boolean;
+  error?: string;
+}
+
 export interface NexusIPCBridge {
   system: {
     getSessionToken: () => Promise<string | null>;
@@ -8,11 +24,17 @@ export interface NexusIPCBridge {
     exitApp: () => void;
     minimizeApp: () => void;
     toggleCompanion: () => void;
+    enterMiniMode: () => void;
+    enterMainMode: () => void;
+    readClipboardText: () => Promise<string>;
+    pickFileAndRead: () => Promise<PickedFileResult | null>;
+    pickFolder: () => Promise<string | null>;
   };
   companion: {
     onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
     setExpanded: (expanded: boolean) => void;
+    reportBackgroundTask: (task: BackgroundTaskPayload) => void;
   };
 }
 
@@ -24,6 +46,11 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     exitApp: () => ipcRenderer.send('app:exit'),
     minimizeApp: () => ipcRenderer.send('app:minimize'),
     toggleCompanion: () => ipcRenderer.send('companion:toggle'),
+    enterMiniMode: () => ipcRenderer.send('app:enter-mini-mode'),
+    enterMainMode: () => ipcRenderer.send('app:enter-main-mode'),
+    readClipboardText: () => ipcRenderer.invoke('system:read-clipboard'),
+    pickFileAndRead: () => ipcRenderer.invoke('dialog:pick-file'),
+    pickFolder: () => ipcRenderer.invoke('dialog:pick-folder'),
   },
   companion: {
     onStateChange: (callback: (state: any) => void) => {
@@ -38,6 +65,9 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     },
     setExpanded: (expanded: boolean) => {
       ipcRenderer.send('companion:resize', Boolean(expanded));
+    },
+    reportBackgroundTask: (task: BackgroundTaskPayload) => {
+      ipcRenderer.send('companion:background-task', task);
     }
   }
 });

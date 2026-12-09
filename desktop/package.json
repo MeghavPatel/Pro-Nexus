@@ -5,6 +5,7 @@
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc",
+    "launch": "electron .",
     "start": "tsc && electron ."
   },
   "dependencies": {},

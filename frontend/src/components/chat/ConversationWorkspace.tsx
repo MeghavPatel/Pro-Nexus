@@ -1,19 +1,24 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import {
-  Send,
-  Sparkles,
-  Bot,
-  User,
-  ShieldAlert,
-  Square,
-  ChevronDown,
-  Lock,
   AlertTriangle,
-  CheckCircle2,
+  ArrowUp,
+  Check,
+  Clipboard,
+  Copy,
+  FileText,
+  Paperclip,
+  ShieldAlert,
+  Sparkles,
+  Square,
+  User,
   X
 } from 'lucide-react';
 import { api } from '../../services/api';
-import { Project, AIModelCatalogItem, AIModelCatalogResponse } from '../../types';
+import {
+  AIModelCatalogItem,
+  AIProviderStatus,
+  Project
+} from '../../types';
 
 interface Message {
   id: string;
@@ -21,6 +26,7 @@ interface Message {
   content: string;
   timestamp: string;
   model?: string;
+  provider?: string;
   isMock?: boolean;
   tps?: number;
   wasCancelled?: boolean;
@@ -28,297 +34,324 @@ interface Message {
 
 interface ConversationWorkspaceProps {
   onStartDiscovery: () => void;
-  onOpenProjects: () => void;
   activeProject: Project | null;
+  activeConversationId: string | null;
+  onConversationCreated: (conversationId: string) => void;
+  onConversationUpdated: () => void;
+  providerStatus: AIProviderStatus | null;
+  catalog: AIModelCatalogItem[];
+  selectedModel: string;
+  confirmedRestrictedModels: Record<string, boolean>;
+  pendingConfirmModel: AIModelCatalogItem | null;
+  switchError: string | null;
+  onDismissSwitchError: () => void;
+  onCancelConfirmModel: () => void;
+  onConfirmRestrictedModel: () => void;
+  isBusy: boolean;
+  onBusyChange: (busy: boolean) => void;
+  onRefreshMetadata: (allowModelSync?: boolean) => Promise<any>;
+  onUpdateModelSync: (modelName: string) => void;
+  externalPrompt?: string | null;
+  onClearExternalPrompt?: () => void;
 }
 
-const FALLBACK_CHAT_MODELS: AIModelCatalogItem[] = [
-  {
-    name: 'gemma3:1b',
-    display_name: 'Gemma 3:1B',
-    role: 'default_assistant',
-    role_label: 'General Assistant (Default)',
-    is_chat_allowed: true,
-    requires_confirmation: false,
-    min_ram_gb: 2.0,
-    is_experimental: false,
-    is_installed: false,
-    is_resident: false,
-    is_loaded: false,
-    ownership: null,
-    is_selected: true,
-    provider: 'mock',
-    is_mock: true
-  },
-  {
-    name: 'qwen2.5-coder:1.5b',
-    display_name: 'Qwen 2.5 Coder 1.5B',
-    role: 'coding_assistant',
-    role_label: 'Coding Assistant',
-    is_chat_allowed: true,
-    requires_confirmation: false,
-    min_ram_gb: 2.0,
-    is_experimental: false,
-    is_installed: false,
-    is_resident: false,
-    is_loaded: false,
-    ownership: null,
-    is_selected: false,
-    provider: 'mock',
-    is_mock: true
-  },
-  {
-    name: 'phi4-mini:latest',
-    display_name: 'Phi-4 Mini',
-    role: 'restricted_reasoning',
-    role_label: 'Advanced Reasoning (Restricted)',
-    is_chat_allowed: true,
-    requires_confirmation: true,
-    min_ram_gb: 4.0,
-    is_experimental: false,
-    warning_message:
-      'Phi-4 Mini (~4.8 GB RAM peak) is restricted: it may run slower and consume substantial memory. At least 4.0 GB available RAM is required.',
-    is_installed: false,
-    is_resident: false,
-    is_loaded: false,
-    ownership: null,
-    is_selected: false,
-    provider: 'mock',
-    is_mock: true
-  },
-  {
-    name: 'qwen3:1.7b',
-    display_name: 'Qwen 3:1.7B',
-    role: 'optional',
-    role_label: 'Experimental',
-    is_chat_allowed: true,
-    requires_confirmation: false,
-    min_ram_gb: 2.0,
-    is_experimental: true,
-    warning_message: 'Optional experimental model; latency and output quality may vary.',
-    is_installed: false,
-    is_resident: false,
-    is_loaded: false,
-    ownership: null,
-    is_selected: false,
-    provider: 'mock',
-    is_mock: true
+interface ContentSegment {
+  type: 'text' | 'code';
+  lang?: string;
+  body: string;
+}
+
+function splitMarkdownSegments(raw: string): ContentSegment[] {
+  const segments: ContentSegment[] = [];
+  const regex = /```([a-zA-Z0-9_-]*)\n([\s\S]*?)```/g;
+  let lastIdx = 0;
+  let match: RegExpExecArray | null;
+
+  while ((match = regex.exec(raw)) !== null) {
+    if (match.index > lastIdx) {
+      segments.push({ type: 'text', body: raw.slice(lastIdx, match.index) });
+    }
+    segments.push({
+      type: 'code',
+      lang: (match[1] || 'CODE').toUpperCase(),
+      body: match[2].replace(/\n$/, ''),
+    });
+    lastIdx = regex.lastIndex;
   }
-];
+
+  if (lastIdx < raw.length) {
+    segments.push({ type: 'text', body: raw.slice(lastIdx) });
+  }
+  return segments;
+}
+
+const CodeCard: React.FC<{ lang: string; body: string }> = ({ lang, body }) => {
+  const [copied, setCopied] = useState(false);
+
+  const handleCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(body);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1600);
+    } catch (_) {}
+  };
+
+  return (
+    <div className="my-3 rounded-xl overflow-hidden border border-white/[0.08] bg-[#12151E]">
+      <pre className="p-4 text-[12.5px] leading-relaxed font-mono text-slate-200 overflow-x-auto">
+        <code>{body}</code>
+      </pre>
+      <div className="flex items-center justify-between px-3.5 py-2 border-t border-white/[0.06] bg-white/[0.02] text-[11px] text-slate-400">
+        <span className="font-mono tracking-wide">{lang}</span>
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors"
+          title="Copy code"
+        >
+          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
+          <span>{copied ? 'Copied' : 'Copy'}</span>
+        </button>
+      </div>
+    </div>
+  );
+};
 
 export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   onStartDiscovery,
-  onOpenProjects: _onOpenProjects,
-  activeProject: _activeProject
+  activeProject,
+  activeConversationId,
+  onConversationCreated,
+  onConversationUpdated,
+  providerStatus,
+  catalog,
+  selectedModel,
+  confirmedRestrictedModels,
+  pendingConfirmModel,
+  switchError,
+  onDismissSwitchError,
+  onCancelConfirmModel,
+  onConfirmRestrictedModel,
+  isBusy,
+  onBusyChange,
+  onRefreshMetadata,
+  onUpdateModelSync,
+  externalPrompt,
+  onClearExternalPrompt,
 }) => {
-  const [messages, setMessages] = useState<Message[]>([
-    {
-      id: 'init-1',
-      role: 'assistant',
-      content:
-        'Welcome to NEXUS — your local-first personal AI operating system workspace.\n\n' +
-        'Phase 2.4 Safe Multi-Model Integration is active. Gemma 3:1B is your default assistant, ' +
-        'and Qwen 2.5 Coder 1.5B can be selected on demand for coding workflows with strict hardware protection.',
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
-      model: 'gemma3:1b',
-      isMock: false
-    }
-  ]);
+  const [messages, setMessages] = useState<Message[]>([]);
   const [input, setInput] = useState('');
+  const [helperMenuOpen, setHelperMenuOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
-  const [providerStatus, setProviderStatus] = useState<any>(null);
-  const [catalog, setCatalog] = useState<AIModelCatalogItem[]>(FALLBACK_CHAT_MODELS);
-  const [selectedModel, setSelectedModel] = useState<string>('gemma3:1b');
-  const [confirmedRestrictedModels, setConfirmedRestrictedModels] = useState<Record<string, boolean>>({});
-  const [pendingConfirmModel, setPendingConfirmModel] = useState<AIModelCatalogItem | null>(null);
-  const [selectorOpen, setSelectorOpen] = useState(false);
-  const [switchError, setSwitchError] = useState<string | null>(null);
+  const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
-  const selectorRef = useRef<HTMLDivElement | null>(null);
-  const isBusy = isGenerating || isStopping;
-  const isBusyRef = useRef(false);
-  isBusyRef.current = isBusy;
+  const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
+  const helperMenuRef = useRef<HTMLDivElement | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const isSendingRef = useRef(false);
 
-  const refreshMetadata = async (allowModelSync: boolean = true): Promise<AIModelCatalogResponse | null> => {
-    try {
-      const [status, cat] = await Promise.all([
-        api.ai.getStatus().catch(() => null),
-        api.ai.getCatalog().catch(() => null) as Promise<AIModelCatalogResponse | null>
-      ]);
-      if (status) {
-        setProviderStatus(status);
-      }
-      if (cat && Array.isArray(cat.models) && cat.models.length > 0) {
-        setCatalog(cat.models);
-        if (allowModelSync && !isBusyRef.current && cat.selected_model) {
-          const validMatch = cat.models.find(
-            (m) => m.name === cat.selected_model && m.is_chat_allowed
-          );
-          if (validMatch) {
-            setSelectedModel(validMatch.name);
-          }
-        }
-      }
-      return cat;
-    } catch (_) {
-      return null;
+  // Accept prompt handoffs from Read-Only Folder Helper
+  useEffect(() => {
+    if (externalPrompt && externalPrompt.trim()) {
+      setInput(externalPrompt);
+      onClearExternalPrompt?.();
     }
-  };
+  }, [externalPrompt, onClearExternalPrompt]);
 
   useEffect(() => {
-    refreshMetadata(true);
-  }, []);
-
-  useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
-      if (selectorRef.current && !selectorRef.current.contains(e.target as Node)) {
-        setSelectorOpen(false);
+    const closeOutside = (e: MouseEvent) => {
+      if (helperMenuRef.current && !helperMenuRef.current.contains(e.target as Node)) {
+        setHelperMenuOpen(false);
       }
     };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
+    document.addEventListener('mousedown', closeOutside);
+    return () => document.removeEventListener('mousedown', closeOutside);
   }, []);
 
-  const activeSpec = catalog.find((m) => m.name === selectedModel) || FALLBACK_CHAT_MODELS[0];
-  const chatSelectableModels = catalog.filter((m) => m.is_chat_allowed);
-  const nonChatModels = catalog.filter((m) => !m.is_chat_allowed);
+  // Load persisted messages whenever user picks a sidebar thread (or clears for New Chat)
+  useEffect(() => {
+    if (isSendingRef.current) return;
 
-  const executeModelSwitch = async (model: AIModelCatalogItem, explicitConfirm: boolean) => {
-    setSwitchError(null);
-    try {
-      await api.ai.switchModel(model.name, explicitConfirm);
-      setSelectedModel(model.name);
-      if (explicitConfirm) {
-        setConfirmedRestrictedModels((prev) => ({ ...prev, [model.name]: true }));
-      }
-      setSelectorOpen(false);
-      await refreshMetadata(true);
-    } catch (err: any) {
-      setSwitchError(err.message || `Could not switch to ${model.display_name}`);
-    }
-  };
-
-  const handleSelectModel = async (model: AIModelCatalogItem) => {
-    if (isBusy || !model.is_chat_allowed) return;
-    setSwitchError(null);
-
-    if (model.name === selectedModel) {
-      setSelectorOpen(false);
+    if (!activeConversationId) {
+      setMessages([]);
       return;
     }
 
-    if (model.requires_confirmation && !confirmedRestrictedModels[model.name]) {
-      setPendingConfirmModel(model);
-      setSelectorOpen(false);
-      return;
-    }
+    let cancelled = false;
+    api.conversations
+      .get(activeConversationId)
+      .then((detail) => {
+        if (cancelled) return;
+        const mapped: Message[] = (detail.messages || []).map((m) => ({
+          id: String(m.id),
+          role: m.role,
+          content: m.content,
+          timestamp: m.created_at
+            ? new Date(m.created_at.includes('T') ? m.created_at : m.created_at.replace(' ', 'T') + 'Z').toLocaleTimeString([], {
+                hour: '2-digit',
+                minute: '2-digit',
+              })
+            : '',
+          model: m.model_name || undefined,
+          provider: m.provider || undefined,
+          isMock: m.provider === 'mock',
+          tps: m.tokens_per_second || undefined,
+        }));
+        setMessages(mapped);
+      })
+      .catch(() => {
+        if (!cancelled) setMessages([]);
+      });
 
-    await executeModelSwitch(model, Boolean(confirmedRestrictedModels[model.name]));
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [activeConversationId]);
 
-  const handleConfirmRestricted = async () => {
-    if (!pendingConfirmModel) return;
-    const model = pendingConfirmModel;
-    setPendingConfirmModel(null);
-    await executeModelSwitch(model, true);
-  };
+  useEffect(() => {
+    scrollAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
+  }, [messages.length, isGenerating]);
+
+  const activeSpec =
+    catalog.find((m) => m.name === selectedModel) ||
+    catalog.find((m) => m.is_chat_allowed) || {
+      name: selectedModel,
+      display_name: 'Gemma 3:1B',
+      warning_message: null,
+    };
 
   const handleStop = () => {
     if (!isGenerating || isStopping) return;
     setIsStopping(true);
-    setSelectorOpen(false);
     if (abortControllerRef.current) {
       abortControllerRef.current.abort();
       abortControllerRef.current = null;
     }
   };
 
-  const handleSend = async () => {
-    if (!input.trim() || isBusy) return;
-    setSwitchError(null);
+  const handleCopyMessage = async (id: string, content: string) => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setCopiedMsgId(id);
+      setTimeout(() => setCopiedMsgId((cur) => (cur === id ? null : cur)), 1500);
+    } catch (_) {}
+  };
+
+  const handleSend = async (overridePrompt?: string) => {
+    const promptText = (overridePrompt ?? input).trim();
+    if (!promptText || isBusy) return;
+    onDismissSwitchError();
 
     const isConfirmed = Boolean(confirmedRestrictedModels[selectedModel]);
-    const userText = input.trim();
     const userMsg: Message = {
       id: `msg-${Date.now()}`,
       role: 'user',
-      content: userText,
-      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+      content: promptText,
+      timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
     };
 
     const assistantMsgId = `ai-${Date.now()}`;
-    const isOfflineMock = !(providerStatus?.ollama_available);
+    const isOfflineMock = Boolean(providerStatus?.is_mock_fallback || providerStatus?.active_provider_id === 'mock');
     const assistantPlaceholder: Message = {
       id: assistantMsgId,
       role: 'assistant',
       content: '',
       timestamp: new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
       model: selectedModel,
-      isMock: isOfflineMock
+      provider: providerStatus?.active_provider_id,
+      isMock: isOfflineMock,
     };
 
+    const priorHistory = messages;
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
-    setInput('');
+    if (!overridePrompt) setInput('');
+
+    isSendingRef.current = true;
     setIsGenerating(true);
+    onBusyChange(true);
+
+    let convId = activeConversationId;
+    try {
+      if (!convId) {
+        const created = await api.conversations.create('New Chat', selectedModel, activeProject?.id);
+        convId = created.id;
+        onConversationCreated(convId);
+      }
+      await api.conversations.appendMessage(convId, {
+        role: 'user',
+        content: promptText,
+        model_name: selectedModel,
+      });
+      onConversationUpdated();
+    } catch (_) {}
 
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
+    let finalReplyText = '';
+    let finalModel = selectedModel;
+    let finalProvider: string | undefined = providerStatus?.active_provider_id;
+    let finalTps: number | undefined;
+    let finalEvalCount: number | undefined;
+
     try {
-      const chatHistory = [...messages, userMsg].map((m) => ({
+      const chatHistory = [...priorHistory, userMsg].map((m) => ({
         role: m.role,
-        content: m.content
+        content: m.content,
       }));
 
       await api.ai.streamChat(
         chatHistory,
         (chunk) => {
           if (chunk.error) {
+            finalReplyText = finalReplyText ? `${finalReplyText}\n\n[Notice: ${chunk.error}]` : `[Notice: ${chunk.error}]`;
             setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantMsgId
-                  ? {
-                      ...m,
-                      content: m.content
-                        ? `${m.content}\n\n[Notice: ${chunk.error}]`
-                        : `[Notice: ${chunk.error}]`
-                    }
-                  : m
-              )
+              prev.map((m) => (m.id === assistantMsgId ? { ...m, content: finalReplyText } : m))
             );
             return;
           }
 
           if (chunk.token) {
+            finalReplyText += chunk.token;
+            finalModel = chunk.model || finalModel;
+            finalProvider = chunk.provider || finalProvider;
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantMsgId
                   ? {
                       ...m,
-                      content: m.content + chunk.token,
-                      model: chunk.model || selectedModel,
-                      isMock: chunk.is_mock ?? chunk.provider === 'mock'
+                      content: finalReplyText,
+                      model: finalModel,
+                      provider: finalProvider,
+                      isMock: chunk.is_mock ?? chunk.provider === 'mock',
                     }
                   : m
               )
             );
           }
 
-          if (chunk.done && chunk.tokens_per_second) {
-            setMessages((prev) =>
-              prev.map((m) =>
-                m.id === assistantMsgId
-                  ? {
-                      ...m,
-                      tps: chunk.tokens_per_second,
-                      model: chunk.model || selectedModel,
-                      isMock: chunk.is_mock ?? chunk.provider === 'mock'
-                    }
-                  : m
-              )
-            );
+          if (chunk.done) {
+            finalModel = chunk.model || finalModel;
+            finalProvider = chunk.provider || finalProvider;
+            finalTps = chunk.tokens_per_second || finalTps;
+            finalEvalCount = chunk.eval_count || finalEvalCount;
+            if (chunk.tokens_per_second) {
+              setMessages((prev) =>
+                prev.map((m) =>
+                  m.id === assistantMsgId
+                    ? {
+                        ...m,
+                        tps: chunk.tokens_per_second,
+                        model: finalModel,
+                        provider: finalProvider,
+                        isMock: chunk.is_mock ?? chunk.provider === 'mock',
+                      }
+                    : m
+                )
+              );
+            }
           }
         },
         selectedModel,
@@ -327,260 +360,177 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       );
     } catch (err: any) {
       if (err.name === 'AbortError') {
+        finalReplyText = finalReplyText ? `${finalReplyText}\n\n[Stopped]` : '[Stopped]';
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId
-              ? {
-                  ...m,
-                  wasCancelled: true,
-                  tps: undefined,
-                  content: m.content
-                    ? `${m.content}\n\n[Generation stopped by user]`
-                    : '[Generation stopped by user]'
-                }
+              ? { ...m, wasCancelled: true, tps: undefined, content: finalReplyText }
               : m
           )
         );
       } else {
+        finalReplyText = finalReplyText
+          ? `${finalReplyText}\n\n[Inference error: ${err.message}]`
+          : `[Inference error: ${err.message}]`;
         setMessages((prev) =>
           prev.map((m) =>
             m.id === assistantMsgId
-              ? {
-                  ...m,
-                  tps: undefined,
-                  content: m.content
-                    ? `${m.content}\n\n[Inference error: ${err.message}]`
-                    : `[Inference error: ${err.message}]`
-                }
+              ? { ...m, tps: undefined, content: finalReplyText }
               : m
           )
         );
       }
     } finally {
-      // Wait for backend generation lock release before re-enabling model switching
-      let cat = await refreshMetadata(false);
+      if (convId && finalReplyText.trim()) {
+        try {
+          await api.conversations.appendMessage(convId, {
+            role: 'assistant',
+            content: finalReplyText,
+            model_name: finalModel,
+            provider: finalProvider,
+            tokens_per_second: finalTps,
+            eval_count: finalEvalCount,
+          });
+          onConversationUpdated();
+        } catch (_) {}
+      }
+
+      let cat = await onRefreshMetadata(false);
       if (cat?.is_generating) {
         await new Promise((r) => setTimeout(r, 120));
-        cat = await refreshMetadata(false);
+        cat = await onRefreshMetadata(false);
       }
+      if (cat?.selected_model) {
+        onUpdateModelSync(cat.selected_model);
+      }
+
       abortControllerRef.current = null;
-      isBusyRef.current = false;
+      isSendingRef.current = false;
       setIsGenerating(false);
       setIsStopping(false);
-      if (cat && Array.isArray(cat.models) && cat.selected_model) {
-        const validMatch = cat.models.find(
-          (m) => m.name === cat.selected_model && m.is_chat_allowed
-        );
-        if (validMatch) {
-          setSelectedModel(validMatch.name);
-        }
-      }
+      onBusyChange(false);
     }
   };
 
-  const handleKeyDown = (e: React.KeyboardEvent) => {
+  const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
       e.preventDefault();
-      handleSend();
+      void handleSend();
     }
   };
 
-  const suggestions = [
-    { text: 'What is NEXUS and what capabilities are active?', action: () => setInput('What is NEXUS and what capabilities are active?') },
-    { text: 'Check current system resources and RAM headroom', action: () => setInput('What is the current resource status?') },
-    { text: 'I want to build an e-commerce platform', action: onStartDiscovery }
+  const handleExplainClipboard = async () => {
+    setHelperMenuOpen(false);
+    let text = '';
+    try {
+      if (window.nexusAPI?.system?.readClipboardText) {
+        text = await window.nexusAPI.system.readClipboardText();
+      } else if (navigator.clipboard?.readText) {
+        text = await navigator.clipboard.readText();
+      }
+    } catch (_) {}
+
+    if (!text.trim()) {
+      setInput('Clipboard is empty.');
+      return;
+    }
+    setInput(`Please summarize and explain this copied text:\n\n${text.trim().slice(0, 6000)}`);
+  };
+
+  const handleExplainSelectedFile = async () => {
+    setHelperMenuOpen(false);
+    if (window.nexusAPI?.system?.pickFileAndRead) {
+      const picked = await window.nexusAPI.system.pickFileAndRead();
+      if (!picked) return;
+      if (picked.error) {
+        setInput(`[File skipped: ${picked.error}]`);
+        return;
+      }
+      if (picked.content !== undefined) {
+        setInput(
+          `Please summarize and explain the file "${picked.name}":\n\n\`\`\`\n${picked.content.slice(0, 12000)}\n\`\`\``
+        );
+      }
+      return;
+    }
+    fileInputRef.current?.click();
+  };
+
+  const handleBrowserFileChange = async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const text = await file.text();
+    setInput(`Please summarize and explain the file "${file.name}":\n\n\`\`\`\n${text.slice(0, 12000)}\n\`\`\``);
+  };
+
+  const promptPills = [
+    { label: 'Explain local setup', action: () => setInput('What AI engine and local models are active right now?') },
+    { label: 'Check system headroom', action: () => setInput('Check my CPU and available RAM headroom.') },
+    { label: 'Start a project', action: onStartDiscovery },
   ];
 
   return (
-    <div className="h-full flex flex-col justify-between overflow-hidden relative select-none">
-      {/* Provider Status & Active Model Selector Bar */}
-      <div className="px-6 pt-3 max-w-4xl mx-auto w-full space-y-2">
-        <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-xl border border-surface-border bg-surface-elevated/80 text-[11px]">
-          <div className="flex items-center gap-2.5">
-            <span
-              className={`w-2 h-2 rounded-full shrink-0 ${
-                providerStatus?.ollama_available ? 'bg-emerald-400' : 'bg-amber-400'
-              }`}
-            />
-            <span className="font-medium text-nexus-text">
-              {providerStatus?.ollama_available
-                ? `Ollama Local (127.0.0.1:11434)`
-                : 'Ollama Offline — Visible Mock Simulation Active'}
-            </span>
-          </div>
-
-          {/* Model Selector Dropdown */}
-          <div className="relative" ref={selectorRef}>
-            <button
-              type="button"
-              onClick={() => !isBusy && setSelectorOpen((o) => !o)}
-              disabled={isBusy}
-              title={
-                isStopping
-                  ? 'Stopping generation and releasing backend lock...'
-                  : isGenerating
-                  ? 'Model switching is locked while generation is active'
-                  : 'Select active chat model'
-              }
-              className={`flex items-center gap-2 px-2.5 py-1 rounded-lg border text-[11px] transition-all ${
-                isBusy
-                  ? 'opacity-50 cursor-not-allowed bg-surface-base border-surface-border text-nexus-muted'
-                  : 'bg-surface-base hover:bg-surface-hover border-lavender/30 text-nexus-text cursor-pointer'
-              }`}
-            >
-              <span className="font-semibold text-lavender">{activeSpec.display_name}</span>
-              <span className="text-[10px] text-nexus-muted">• {activeSpec.role_label}</span>
-              {activeSpec.is_resident && (
-                <span className="text-[9px] px-1.5 py-0.5 rounded bg-emerald-500/15 text-emerald-300 border border-emerald-500/30">
-                  {activeSpec.ownership === 'external_unowned' ? 'Resident (External)' : 'Resident'}
-                </span>
-              )}
-              {activeSpec.requires_confirmation && (
-                <Lock className="w-3 h-3 text-amber-400" />
-              )}
-              <ChevronDown className="w-3 h-3 text-nexus-muted" />
-            </button>
-
-            {selectorOpen && !isBusy && (
-              <div className="absolute right-0 mt-1.5 w-80 rounded-xl bg-obsidian-300 border border-surface-border shadow-2xl z-40 p-1.5 space-y-1">
-                <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-nexus-dim font-semibold">
-                  Chat Models (Single-Residence Enforced)
-                </div>
-
-                {chatSelectableModels.map((m) => {
-                  const isActive = m.name === selectedModel;
-                  const needsConfirm = m.requires_confirmation && !confirmedRestrictedModels[m.name];
-                  return (
-                    <button
-                      key={m.name}
-                      type="button"
-                      onClick={() => handleSelectModel(m)}
-                      className={`w-full text-left px-2.5 py-2 rounded-lg transition-all flex flex-col gap-0.5 border ${
-                        isActive
-                          ? 'bg-lavender/15 border-lavender/40 text-nexus-text'
-                          : 'bg-transparent border-transparent hover:bg-surface-hover text-nexus-text'
-                      }`}
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-xs font-semibold">{m.display_name}</span>
-                          {m.requires_confirmation && (
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-amber-500/15 text-amber-300 border border-amber-500/30 flex items-center gap-0.5">
-                              <Lock className="w-2.5 h-2.5" />
-                              {needsConfirm ? 'Confirm Required' : 'Confirmed'}
-                            </span>
-                          )}
-                          {m.is_experimental && (
-                            <span className="text-[9px] px-1.5 py-0.5 rounded bg-violet-500/15 text-violet-300 border border-violet-500/30">
-                              Experimental
-                            </span>
-                          )}
-                        </div>
-                        {isActive && <CheckCircle2 className="w-3.5 h-3.5 text-lavender shrink-0" />}
-                      </div>
-
-                      <div className="flex items-center justify-between text-[10px] text-nexus-muted">
-                        <span>{m.role_label}</span>
-                        <span className="font-mono">
-                          {m.is_mock
-                            ? 'Mock Fallback'
-                            : m.is_resident
-                            ? m.ownership === 'external_unowned'
-                              ? 'Resident (External)'
-                              : 'Resident (NEXUS)'
-                            : m.is_installed
-                            ? 'Installed'
-                            : 'Not Installed'}
-                        </span>
-                      </div>
-
-                      {m.warning_message && (
-                        <div className="text-[9px] text-amber-300/90 mt-0.5 flex items-start gap-1">
-                          <AlertTriangle className="w-2.5 h-2.5 shrink-0 mt-0.5" />
-                          <span>{m.warning_message}</span>
-                        </div>
-                      )}
-                    </button>
-                  );
-                })}
-
-                {nonChatModels.length > 0 && (
-                  <div className="pt-1 border-t border-surface-border mt-1">
-                    <div className="px-2.5 py-1 text-[9px] uppercase tracking-wider text-nexus-dim">
-                      Non-Chat Models (Blocked from Chat)
-                    </div>
-                    {nonChatModels.map((m) => (
-                      <div
-                        key={m.name}
-                        className="px-2.5 py-1.5 rounded-lg opacity-50 cursor-not-allowed flex items-center justify-between text-[10px] text-nexus-muted"
-                        title={m.warning_message || 'Embeddings model cannot be used for chat'}
-                      >
-                        <span>{m.display_name}</span>
-                        <span>{m.role_label}</span>
-                      </div>
-                    ))}
-                  </div>
-                )}
-              </div>
-            )}
-          </div>
+    <div className="h-full flex flex-col justify-between overflow-hidden relative bg-[#0B0D12]">
+      {/* Subtle switch error or restricted warning banner */}
+      {(activeSpec.warning_message || switchError) && (
+        <div className="px-6 pt-3 max-w-3xl mx-auto w-full space-y-2 shrink-0">
+          {activeSpec.warning_message && (
+            <div className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px] flex items-center gap-2">
+              <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+              <span>{activeSpec.warning_message}</span>
+            </div>
+          )}
+          {switchError && (
+            <div className="px-3 py-1.5 rounded-lg bg-red-500/15 border border-red-500/30 text-red-200 text-[11px] flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                {switchError}
+              </span>
+              <button type="button" onClick={onDismissSwitchError} className="text-red-300 hover:text-white">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
         </div>
+      )}
 
-        {/* Restricted / Switch Warnings */}
-        {activeSpec.warning_message && (
-          <div className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[10px] flex items-center gap-2">
-            <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
-            <span>{activeSpec.warning_message}</span>
-          </div>
-        )}
-
-        {switchError && (
-          <div className="px-3 py-1.5 rounded-lg bg-red-500/15 border border-red-500/30 text-red-200 text-[10px] flex items-center justify-between gap-2">
-            <span>{switchError}</span>
-            <button onClick={() => setSwitchError(null)} className="text-red-300 hover:text-white">
-              <X className="w-3 h-3" />
-            </button>
-          </div>
-        )}
-      </div>
-
-      {/* Explicit Confirmation Modal for Restricted Models (Phi-4 Mini) */}
+      {/* Restricted Model Confirmation Modal */}
       {pendingConfirmModel && (
         <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="max-w-md w-full rounded-2xl bg-surface-elevated border border-amber-500/40 shadow-2xl p-5 space-y-4">
+          <div className="max-w-md w-full rounded-2xl bg-[#131722] border border-amber-500/40 shadow-2xl p-5 space-y-4">
             <div className="flex items-start gap-3">
               <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
                 <ShieldAlert className="w-5 h-5" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-nexus-text">
+                <h3 className="text-sm font-semibold text-slate-100">
                   Confirm Restricted Model: {pendingConfirmModel.display_name}
                 </h3>
-                <p className="text-xs text-nexus-muted leading-relaxed">
+                <p className="text-xs text-slate-400 leading-relaxed">
                   {pendingConfirmModel.warning_message ||
-                    'This model consumes significantly more memory and runs slower on integrated graphics.'}
+                    'This model consumes substantial RAM and runs slower on integrated graphics.'}
                 </p>
               </div>
             </div>
 
-            <div className="rounded-xl bg-obsidian-400/70 border border-surface-border p-3 text-[11px] text-nexus-muted space-y-1">
-              <div>• Minimum Available RAM Gate: <span className="text-amber-300 font-mono">{pendingConfirmModel.min_ram_gb.toFixed(1)} GB</span></div>
-              <div>• CPU Admission Ceiling: <span className="text-nexus-text font-mono">80.0%</span></div>
-              <div>• Single-Model Residency: Previous NEXUS-managed model will be unloaded if safe.</div>
+            <div className="rounded-xl bg-[#0B0D12] border border-white/[0.08] p-3 text-[11.5px] text-slate-400 space-y-1">
+              <div>• Minimum Available RAM: <span className="text-amber-300 font-mono">{pendingConfirmModel.min_ram_gb.toFixed(1)} GB</span></div>
+              <div>• Single-Model Residence: Active local model will swap cleanly.</div>
             </div>
 
-            <div className="flex items-center justify-end gap-2 pt-1">
+            <div className="flex items-center justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setPendingConfirmModel(null)}
-                className="px-3 py-1.5 rounded-lg border border-surface-border text-xs text-nexus-muted hover:text-nexus-text hover:bg-surface-hover transition-all"
+                onClick={onCancelConfirmModel}
+                className="px-3.5 py-1.5 rounded-lg border border-white/10 text-xs text-slate-300 hover:bg-white/[0.06]"
               >
                 Cancel
               </button>
               <button
                 type="button"
-                onClick={handleConfirmRestricted}
-                className="px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold transition-all"
+                onClick={onConfirmRestrictedModel}
+                className="px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold"
               >
                 Enable {pendingConfirmModel.display_name}
               </button>
@@ -589,132 +539,221 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Messages Scroll Area */}
-      <div className="flex-1 overflow-y-auto p-6 space-y-6 max-w-4xl mx-auto w-full">
-        {messages.map((m) => (
-          <div
-            key={m.id}
-            className={`flex items-start gap-3.5 ${
-              m.role === 'user' ? 'justify-end' : 'justify-start'
-            }`}
-          >
-            {m.role !== 'user' && (
-              <div className="w-8 h-8 rounded-xl bg-lavender/15 border border-lavender/30 flex items-center justify-center text-lavender shrink-0 shadow-sm">
-                <Bot className="w-4 h-4" />
+      {/* Center Message Canvas */}
+      <div className="flex-1 overflow-y-auto px-6 py-6">
+        <div className="max-w-3xl mx-auto w-full space-y-6">
+          {messages.length === 0 ? (
+            <div className="pt-20 pb-8 flex flex-col items-center text-center space-y-3 select-none">
+              <div className="w-10 h-10 rounded-xl border border-white/[0.09] bg-[#131722] flex items-center justify-center text-slate-200">
+                <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
+                  <path
+                    d="M4.5 19V5L19.5 19V5"
+                    stroke="currentColor"
+                    strokeWidth="1.9"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                  />
+                </svg>
               </div>
-            )}
-
-            <div
-              className={`max-w-[80%] rounded-2xl px-4 py-3 text-xs leading-relaxed space-y-1 shadow-md ${
-                m.role === 'user'
-                  ? 'bg-lavender text-obsidian-400 font-medium'
-                  : m.role === 'system'
-                  ? 'bg-amber-500/10 border border-amber-500/20 text-amber-300 font-mono'
-                  : 'bg-surface-elevated/90 border border-surface-border text-nexus-text'
-              }`}
-            >
-              <div className="whitespace-pre-wrap">
-                {m.content || (isGenerating && m.role === 'assistant' ? 'Thinking...' : '')}
-              </div>
-              <div className="flex items-center justify-between text-[9px] pt-1 gap-3">
-                {m.role === 'assistant' && (
-                  <span className={`font-mono ${m.isMock ? 'text-amber-400' : 'text-emerald-400'}`}>
-                    {m.isMock
-                      ? `🟡 mock-simulation (${m.model || selectedModel})`
-                      : `🟢 ${m.model || selectedModel} (local)`}
-                    {m.tps && !m.wasCancelled ? ` • ${m.tps} t/s` : ''}
-                  </span>
-                )}
-                <span className={m.role === 'user' ? 'text-obsidian-300 ml-auto' : 'text-nexus-dim ml-auto'}>
-                  {m.timestamp}
-                </span>
-              </div>
+              <h2 className="text-lg font-semibold text-slate-100 tracking-tight">
+                What would you like to work on?
+              </h2>
+              <p className="text-xs text-slate-500 max-w-md">
+                Running privately on your machine with {activeSpec.display_name}. Chats save automatically and are searchable via FTS5.
+              </p>
             </div>
+          ) : (
+            messages.map((m) => (
+              <div key={m.id} className="flex items-start gap-3.5 group">
+                {/* Role Emblem */}
+                <div
+                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 border ${
+                    m.role === 'user'
+                      ? 'bg-white/[0.04] border-white/[0.08] text-slate-400'
+                      : 'bg-[#131722] border-white/[0.1] text-slate-200'
+                  }`}
+                >
+                  {m.role === 'user' ? (
+                    <User className="w-3.5 h-3.5" />
+                  ) : (
+                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
+                      <path
+                        d="M4.5 19V5L19.5 19V5"
+                        stroke="currentColor"
+                        strokeWidth="2"
+                        strokeLinecap="round"
+                        strokeLinejoin="round"
+                      />
+                    </svg>
+                  )}
+                </div>
 
-            {m.role === 'user' && (
-              <div className="w-8 h-8 rounded-xl bg-surface-elevated border border-surface-border flex items-center justify-center text-nexus-muted shrink-0">
-                <User className="w-4 h-4" />
+                {/* Body */}
+                <div className="flex-1 min-w-0">
+                  {m.role === 'user' ? (
+                    <p className="text-[13.5px] leading-relaxed text-slate-100 whitespace-pre-wrap pt-0.5">
+                      {m.content}
+                    </p>
+                  ) : (
+                    <div className="space-y-1">
+                      <div className="text-[13.5px] leading-7 text-slate-200">
+                        {m.content ? (
+                          splitMarkdownSegments(m.content).map((seg, idx) =>
+                            seg.type === 'code' ? (
+                              <CodeCard key={idx} lang={seg.lang || 'CODE'} body={seg.body} />
+                            ) : (
+                              <span key={idx} className="whitespace-pre-wrap">
+                                {seg.body}
+                              </span>
+                            )
+                          )
+                        ) : (
+                          <span className="text-slate-500 text-xs">
+                            {isStopping ? 'Stopping generation...' : 'Thinking...'}
+                          </span>
+                        )}
+                      </div>
+
+                      {m.content && (
+                        <div className="flex items-center gap-3 pt-1 text-[10.5px] text-slate-500">
+                          <span className="font-mono">
+                            {m.isMock ? 'Mock' : m.model || selectedModel}
+                            {m.tps && !m.wasCancelled ? ` · ${m.tps} tok/s` : ''}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => handleCopyMessage(m.id, m.content)}
+                            className="opacity-0 group-hover:opacity-100 hover:text-slate-200 transition-opacity flex items-center gap-1"
+                            title="Copy response"
+                          >
+                            {copiedMsgId === m.id ? (
+                              <>
+                                <Check className="w-3 h-3 text-emerald-400" />
+                                <span className="text-emerald-400">Copied</span>
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="w-3 h-3" />
+                                <span>Copy</span>
+                              </>
+                            )}
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
+                </div>
               </div>
-            )}
-          </div>
-        ))}
-
-        {isGenerating && (
-          <div className="flex items-center gap-3">
-            <div className="w-8 h-8 rounded-xl bg-lavender/15 border border-lavender/30 flex items-center justify-center text-lavender shrink-0">
-              <Bot className="w-4 h-4" />
-            </div>
-            <div className="bg-surface-elevated border border-surface-border rounded-2xl px-4 py-2.5 text-xs text-nexus-muted flex items-center gap-2">
-              <span className="w-1.5 h-1.5 rounded-full bg-lavender animate-pulse" />
-              <span className="w-1.5 h-1.5 rounded-full bg-lavender animate-pulse delay-75" />
-              <span className="w-1.5 h-1.5 rounded-full bg-lavender animate-pulse delay-150" />
-              <span className="text-[11px] text-lavender font-mono">
-                {isStopping
-                  ? `Stopping generation and releasing ${activeSpec.display_name} lock...`
-                  : `Generating tokens with ${activeSpec.display_name}...`}
-              </span>
-            </div>
-          </div>
-        )}
+            ))
+          )}
+          <div ref={scrollAnchorRef} />
+        </div>
       </div>
 
-      {/* Suggestion Pills & Input Area */}
-      <div className="p-4 max-w-4xl mx-auto w-full space-y-3">
-        {messages.length < 3 && (
-          <div className="flex items-center gap-2 overflow-x-auto pb-1">
-            {suggestions.map((s, i) => (
+      {/* Bottom Centered Composer Zone */}
+      <div className="px-6 pb-5 pt-2 max-w-3xl mx-auto w-full space-y-2.5 shrink-0">
+        {messages.length === 0 && (
+          <div className="flex items-center justify-center flex-wrap gap-2">
+            {promptPills.map((pill) => (
               <button
-                key={i}
-                onClick={s.action}
-                className="text-left text-[11px] px-3 py-1.5 rounded-xl bg-surface-elevated hover:bg-surface-hover text-nexus-muted hover:text-nexus-text border border-surface-border transition-all whitespace-nowrap flex items-center gap-1.5"
+                key={pill.label}
+                type="button"
+                onClick={pill.action}
+                className="px-3.5 py-1.5 rounded-full text-[12px] text-slate-300 bg-[#131722] hover:bg-[#191E2C] border border-white/[0.08] transition-colors"
               >
-                <Sparkles className="w-3 h-3 text-lavender" />
-                <span>{s.text}</span>
+                {pill.label}
               </button>
             ))}
           </div>
         )}
 
-        {/* Input Bar with Send / Stop Controls */}
-        <div className="bg-surface-elevated/95 border border-surface-border focus-within:border-lavender/50 rounded-2xl p-2.5 flex items-end gap-2 shadow-2xl transition-all">
+        <div className="glass-composer rounded-full px-3 py-1.5 flex items-center gap-2 transition-colors focus-within:border-white/25 relative">
+          <input
+            ref={fileInputRef}
+            type="file"
+            className="hidden"
+            onChange={(e) => void handleBrowserFileChange(e)}
+          />
+
+          <div className="relative" ref={helperMenuRef}>
+            <button
+              type="button"
+              onClick={() => setHelperMenuOpen((o) => !o)}
+              className="p-2 text-slate-400 hover:text-slate-200 rounded-full hover:bg-white/[0.05] transition-colors shrink-0"
+              title="File, Clipboard, and Discovery Helpers"
+            >
+              <Paperclip className="w-4 h-4" />
+            </button>
+
+            {helperMenuOpen && (
+              <div className="absolute left-0 bottom-12 w-56 rounded-xl bg-[#131722] border border-white/[0.1] shadow-2xl p-1.5 z-40 space-y-0.5">
+                <button
+                  type="button"
+                  onClick={() => void handleExplainSelectedFile()}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/[0.06] flex items-center gap-2.5"
+                >
+                  <FileText className="w-3.5 h-3.5 text-cyan-300" />
+                  <span>Explain Selected File</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleExplainClipboard()}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/[0.06] flex items-center gap-2.5"
+                >
+                  <Clipboard className="w-3.5 h-3.5 text-violet-300" />
+                  <span>Explain Clipboard</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHelperMenuOpen(false);
+                    onStartDiscovery();
+                  }}
+                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/[0.06] flex items-center gap-2.5"
+                >
+                  <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+                  <span>Start Project Discovery</span>
+                </button>
+              </div>
+            )}
+          </div>
+
           <textarea
             rows={1}
             value={input}
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
+            disabled={isBusy}
             placeholder={
               isStopping
                 ? `Stopping ${activeSpec.display_name}...`
                 : isGenerating
-                ? `Generation in progress (${activeSpec.display_name})...`
-                : `Instruct NEXUS using ${activeSpec.display_name}...`
+                ? `Generating with ${activeSpec.display_name}...`
+                : 'Ask NEXUS anything...'
             }
-            disabled={isBusy}
-            className="flex-1 bg-transparent border-none text-xs text-nexus-text placeholder-nexus-dim px-2 py-1.5 focus:outline-none resize-none max-h-32 disabled:opacity-50"
+            className="flex-1 bg-transparent border-none text-[13.5px] text-slate-100 placeholder:text-slate-500 py-1.5 focus:outline-none resize-none max-h-28 disabled:opacity-50"
           />
 
           {isBusy ? (
             <button
+              type="button"
               onClick={handleStop}
               disabled={isStopping}
-              className={`px-3 py-2 rounded-xl border text-xs font-semibold flex items-center gap-1.5 transition-all shrink-0 ${
-                isStopping
-                  ? 'bg-amber-500/20 text-amber-300 border-amber-500/30 cursor-not-allowed'
-                  : 'bg-red-500/20 text-red-400 hover:bg-red-500/30 border-red-500/30 animate-pulse'
-              }`}
-              title={isStopping ? 'Cancellation in progress' : 'Stop Generation'}
+              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-red-500/20 hover:bg-red-500/30 border border-red-500/30 text-red-300 text-xs font-medium shrink-0 transition-colors"
+              title="Stop generation"
             >
-              <Square className="w-3.5 h-3.5 fill-current" />
-              <span>{isStopping ? 'Stopping...' : 'Stop'}</span>
+              <Square className="w-3 h-3 fill-current" />
+              <span>{isStopping ? 'Stopping' : 'Stop'}</span>
             </button>
           ) : (
             <button
-              onClick={handleSend}
+              type="button"
+              onClick={() => void handleSend()}
               disabled={!input.trim()}
-              className="p-2 rounded-xl bg-lavender text-obsidian-400 hover:bg-lavender-light disabled:opacity-30 transition-all shrink-0"
-              title="Send Message"
+              className="w-8 h-8 rounded-full bg-slate-200 text-slate-950 hover:bg-white disabled:opacity-25 flex items-center justify-center shrink-0 transition-all"
+              title="Send"
             >
-              <Send className="w-4 h-4" />
+              <ArrowUp className="w-4 h-4 stroke-[2.2]" />
             </button>
           )}
         </div>

@@ -53,6 +53,7 @@ export class ProcessManager {
 
       const proc = spawn(pythonExecutable, args, {
         cwd: path.join(baseDir, 'backend'),
+        windowsHide: true,
         env: {
           ...process.env,
           PYTHONUNBUFFERED: '1',
@@ -61,6 +62,21 @@ export class ProcessManager {
         stdio: ['ignore', 'pipe', 'pipe']
       });
       this.backendProcess = proc;
+
+      // Poll loopback health endpoint so UI opens ready with models & DB initialized
+      const healthInterval = setInterval(async () => {
+        if (settled || !this.backendProcess) {
+          clearInterval(healthInterval);
+          return;
+        }
+        try {
+          const res = await fetch('http://127.0.0.1:8765/api/system/health');
+          if (res.ok) {
+            clearInterval(healthInterval);
+            settle(true);
+          }
+        } catch (_) {}
+      }, 200);
 
       if (proc.pid) {
         this.backendPid = proc.pid;
@@ -102,8 +118,11 @@ export class ProcessManager {
         settle(code === 0);
       });
 
-      // Fallback timeout: resolve true after 2.5s if spawn succeeded and process is still running
-      fallbackTimer = setTimeout(() => settle(Boolean(this.backendProcess && this.backendPid)), 2500);
+      // Fallback timeout: resolve after 5s if spawn succeeded and process is running
+      fallbackTimer = setTimeout(() => {
+        clearInterval(healthInterval);
+        settle(Boolean(this.backendProcess && this.backendPid));
+      }, 5000);
     });
   }
 
@@ -117,7 +136,7 @@ export class ProcessManager {
 
     if (process.platform === 'win32') {
       return new Promise((resolve) => {
-        execFile('taskkill', ['/F', '/T', '/PID', String(pid)], { timeout: 1500 }, (err) => {
+        execFile('taskkill', ['/F', '/T', '/PID', String(pid)], { timeout: 1500, windowsHide: true }, (err) => {
           if (!err) {
             console.log(`[ProcessManager] Force terminated NEXUS-owned process tree PID ${pid}`);
             resolve(true);
