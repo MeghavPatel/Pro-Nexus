@@ -364,14 +364,17 @@ class EmbeddedLlamaProvider(BaseAIProvider):
         bin_dir = str(bin_path.parent)
         env["PATH"] = f"{bin_dir}{os.pathsep}{env.get('PATH', '')}"
 
-        proc = subprocess.Popen(
-            cmd,
-            cwd=bin_dir,
-            env=env,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        popen_kwargs: Dict[str, Any] = {
+            "cwd": bin_dir,
+            "env": env,
+            "stdin": subprocess.DEVNULL,
+            "stdout": subprocess.DEVNULL,
+            "stderr": subprocess.DEVNULL,
+        }
+        if os.name == "nt" and hasattr(subprocess, "CREATE_NO_WINDOW"):
+            popen_kwargs["creationflags"] = subprocess.CREATE_NO_WINDOW
+
+        proc = subprocess.Popen(cmd, **popen_kwargs)
         self._process = proc
         try:
             await self._wait_for_server_ready(proc)

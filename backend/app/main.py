@@ -20,6 +20,9 @@ from app.api.discovery import router as discovery_router
 from app.api.memory import router as memory_router
 from app.api.projects import router as projects_router
 from app.api.ai_provider import router as ai_router
+from app.api.conversations import router as conversations_router
+from app.api.notes import router as notes_router
+from app.api.workspace_files import router as workspace_router
 
 
 @asynccontextmanager
@@ -59,6 +62,9 @@ app.include_router(discovery_router)
 app.include_router(memory_router)
 app.include_router(projects_router)
 app.include_router(ai_router)
+app.include_router(conversations_router)
+app.include_router(notes_router)
+app.include_router(workspace_router)
 
 
 @app.get("/")
