@@ -11,7 +11,8 @@ import {
   ConversationSearchHit,
   NoteItem,
   WorkspaceTreeResponse,
-  WorkspaceFileReadResponse
+  WorkspaceFileReadResponse,
+  ResearchRequestItem
 } from '../types';
 
 const API_BASE = 'http://127.0.0.1:8765/api';
@@ -384,5 +385,38 @@ export const api = {
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       return data;
     }
+  },
+
+  research: {
+    list: (): Promise<ResearchRequestItem[]> =>
+      safeFetch<ResearchRequestItem[]>(`${API_BASE}/research`, undefined, []),
+    stageRequest: async (topic: string, targetUrl: string, mode: 'legal_research' | 'tech_research') => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`${API_BASE}/research/request`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ topic, target_url: targetUrl, mode })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data as ResearchRequestItem;
+    },
+    approve: async (id: string, useAiSummary: boolean = true) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`${API_BASE}/research/${encodeURIComponent(id)}/approve`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ approved: true, use_ai_summary: useAiSummary })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data as ResearchRequestItem;
+    },
+    deny: (id: string) =>
+      safeFetch<ResearchRequestItem>(`${API_BASE}/research/${encodeURIComponent(id)}/deny`, {
+        method: 'POST'
+      }),
+    delete: (id: string) =>
+      safeFetch<any>(`${API_BASE}/research/${encodeURIComponent(id)}`, { method: 'DELETE' })
   }
 };

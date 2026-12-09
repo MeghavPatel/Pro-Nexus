@@ -1,4 +1,4 @@
-export type NavigationTab = 'chat' | 'projects' | 'discovery' | 'memory' | 'settings';
+export type NavigationTab = 'chat' | 'projects' | 'discovery' | 'research' | 'memory' | 'settings';
 
 export interface Project {
   id: string;
@@ -146,6 +146,29 @@ export interface WorkspaceFileReadResponse {
   size_bytes: number;
   truncated: boolean;
   content: string;
+}
+
+export interface ResearchSource {
+  url: string;
+  domain: string;
+  title: string;
+  fetched_at: string;
+  bytes_read: number;
+}
+
+export interface ResearchRequestItem {
+  id: string;
+  topic: string;
+  target_url: string;
+  target_domain: string;
+  mode: 'legal_research' | 'tech_research';
+  permission_status: 'pending' | 'approved' | 'denied' | 'completed' | 'failed';
+  approved_at?: string | null;
+  summary?: string | null;
+  sources: ResearchSource[];
+  disclaimer: string;
+  created_at?: string;
+  updated_at?: string;
 }
 
 export interface ResourceMetrics {

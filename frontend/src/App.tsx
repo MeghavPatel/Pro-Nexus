@@ -6,14 +6,17 @@ import { ConversationWorkspace } from './components/chat/ConversationWorkspace';
 import { ProjectDiscovery } from './components/discovery/ProjectDiscovery';
 import { ProjectList } from './components/projects/ProjectList';
 import { MemoryManager } from './components/memory/MemoryManager';
+import { ResearchView } from './components/research/ResearchView';
 import { SettingsView } from './components/settings/SettingsView';
 import { DynamicIsland } from './components/companion/DynamicIsland';
+import { Bell } from 'lucide-react';
 import {
   AIModelCatalogItem,
   AIModelCatalogResponse,
   AIProviderStatus,
   ConversationSummary,
   NavigationTab,
+  NoteItem,
   Project,
   ResourceMetrics
 } from './types';
@@ -95,6 +98,7 @@ export const App: React.FC = () => {
   const [switchError, setSwitchError] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [pendingExternalPrompt, setPendingExternalPrompt] = useState<string | null>(null);
+  const [dueReminders, setDueReminders] = useState<NoteItem[]>([]);
 
   const [metrics, setMetrics] = useState<ResourceMetrics>({
     cpu_percent: 12.0,
@@ -164,6 +168,34 @@ export const App: React.FC = () => {
       void refreshMetadata(true);
     }
   }, [isCompanionMode, refreshConversations, refreshMetadata]);
+
+  // Visible reminder checker (never silent — surfaces active due reminders in workspace banner)
+  useEffect(() => {
+    if (isCompanionMode) return;
+    let mounted = true;
+    const checkDue = async () => {
+      try {
+        const nowLocal = new Date(Date.now() - new Date().getTimezoneOffset() * 60000)
+          .toISOString()
+          .slice(0, 16);
+        const due = await api.notes.getDue(nowLocal);
+        if (mounted) setDueReminders(due);
+      } catch (_) {}
+    };
+    void checkDue();
+    const timer = setInterval(checkDue, 30000);
+    return () => {
+      mounted = false;
+      clearInterval(timer);
+    };
+  }, [isCompanionMode]);
+
+  const handleMarkReminderDone = async (id: string) => {
+    try {
+      await api.notes.update(id, { is_done: true });
+      setDueReminders((prev) => prev.filter((r) => r.id !== id));
+    } catch (_) {}
+  };
 
   const executeModelSwitch = async (model: AIModelCatalogItem, explicitConfirm: boolean) => {
     setSwitchError(null);
@@ -287,6 +319,34 @@ export const App: React.FC = () => {
           onSelectModel={(m) => void handleSelectModel(m)}
         />
 
+        {dueReminders.length > 0 && (
+          <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/25 flex items-center justify-between gap-3 text-xs text-amber-200 shrink-0">
+            <div className="flex items-center gap-2 min-w-0">
+              <Bell className="w-3.5 h-3.5 text-amber-300 shrink-0" />
+              <span className="font-medium truncate">
+                Reminder due: {dueReminders[0].title}
+                {dueReminders.length > 1 ? ` (+${dueReminders.length - 1} more)` : ''}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => void handleMarkReminderDone(dueReminders[0].id)}
+                className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-[11px] font-medium"
+              >
+                Done
+              </button>
+              <button
+                type="button"
+                onClick={() => setActiveTab('memory')}
+                className="px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.1] text-[11px]"
+              >
+                View All
+              </button>
+            </div>
+          </div>
+        )}
+
         <div className="flex-1 flex min-h-0 overflow-hidden">
           <main className="flex-1 h-full overflow-hidden">
             {activeTab === 'chat' && (
@@ -329,6 +389,8 @@ export const App: React.FC = () => {
                 }}
               />
             )}
+
+            {activeTab === 'research' && <ResearchView />}
 
             {activeTab === 'memory' && <MemoryManager />}
 

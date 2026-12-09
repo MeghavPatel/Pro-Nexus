@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   MessageSquare,
   FolderGit2,
+  Scale,
   Database,
   Settings,
   Plus,
@@ -119,6 +120,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   const bottomNav: { id: NavigationTab; label: string; icon: React.FC<{ className?: string }> }[] = [
     { id: 'chat', label: 'Chat', icon: MessageSquare },
     { id: 'projects', label: 'Projects', icon: FolderGit2 },
+    { id: 'research', label: 'Research', icon: Scale },
     { id: 'memory', label: 'Memory', icon: Database },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
@@ -303,9 +305,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Bottom 4-Tab Icon Strip */}
+      {/* Bottom 5-Tab Icon Strip */}
       <div className="border-t border-white/[0.07] px-2 py-2.5 shrink-0">
-        <div className={`grid ${isCollapsed ? 'grid-cols-1 gap-1' : 'grid-cols-4 gap-1'}`}>
+        <div className={`grid ${isCollapsed ? 'grid-cols-1 gap-1' : 'grid-cols-5 gap-1'}`}>
           {bottomNav.map((item) => {
             const Icon = item.icon;
             const isActive =
