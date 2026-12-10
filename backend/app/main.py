@@ -24,6 +24,7 @@ from app.api.conversations import router as conversations_router
 from app.api.notes import router as notes_router
 from app.api.workspace_files import router as workspace_router
 from app.api.research import router as research_router
+from app.api.actions import router as actions_router
 
 
 @asynccontextmanager
@@ -67,6 +68,7 @@ app.include_router(conversations_router)
 app.include_router(notes_router)
 app.include_router(workspace_router)
 app.include_router(research_router)
+app.include_router(actions_router)
 
 
 @app.get("/")

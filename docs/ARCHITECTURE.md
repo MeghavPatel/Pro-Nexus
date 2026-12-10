@@ -2,87 +2,106 @@
 
 ## 1. Architectural Overview
 
-NEXUS is designed as a local-first personal AI desktop workspace. Its architectural foundation isolates user interactions, local execution engines, and background tasks through a modular three-tier structure:
+NEXUS is a local-first personal AI desktop operating workspace combining an Electron + React 19 UI, a Grok-inspired Mini Dynamic Island (`Alt+Space`), a FastAPI security & orchestration backend on `127.0.0.1:8765`, and constrained local inference (`Ollama` or embedded `llama-server` GGUF) alongside a deterministic **Level 2 Safe Action Layer**.
+
+<div align="center">
+  <img src="../assets/nexus_architecture.jpg" alt="NEXUS Core System Architecture Diagram" width="100%" />
+</div>
 
 ```mermaid
 flowchart TB
     subgraph UI ["Presentation Layer (Renderer Process)"]
-        React["React 19 Workspace"]
-        Island["Dynamic Island Companion Widget"]
-        APIClient["API Service Layer (fetch + SSE)"]
+        React["React 19 Obsidian Workspace<br/>(Chat, Projects, Research, Actions Log, Memory, Settings)"]
+        Island["Mini Dynamic Island (#companion)<br/>(GrokBlob, Waveform, Quick Actions)"]
+        APIClient["API Service Layer (fetch + SSE + X-NEXUS-Token)"]
     end
 
     subgraph Host ["Desktop Lifecycle Layer (Electron Main)"]
-        Electron["Electron Shell"]
-        ProcMgr["ProcessManager (Explicit Ownership)"]
-        IPC["IPC Bridge & Window State Machine"]
+        Electron["Electron Shell (main.ts + preload.ts)"]
+        ProcMgr["ProcessManager (Owned Backend PID Set)"]
+        Lifecycle["Mutual Visibility & Clean Quit<br/>(Main X quits cleanly; companion:close hides pill)"]
+    end
+
+    subgraph Security ["Loopback Security Boundary (127.0.0.1:8765)"]
+        HostGuard["HostValidationMiddleware"]
+        SessionAuth["SessionAuthMiddleware (X-NEXUS-Token)"]
     end
 
     subgraph Core ["Local Services Layer (FastAPI Backend)"]
-        FastAPI["FastAPI Core (127.0.0.1:8765)"]
-        ResMgr["ResourceManager (ctypes Win32 Telemetry)"]
-        DB["SQLite Storage Engine (WAL Mode)"]
-        Factory["AIProviderFactory"]
-        OllamaProvider["OllamaAIProvider (Async HTTP Stream)"]
-        MockProvider["MockAIProvider (Zero-Resource Fallback)"]
+        ActionRouter["Level 2 Action Router<br/>(Fuzzy + Hinglish, Plan Cards, Stage B JSON)"]
+        ResMgr["ResourceManager (Win32 CPU <=80%, Free RAM >=2GB)"]
+        Scrubber["Secret Scrubber + Permissioned Research Guard"]
+        DB["SQLite WAL Engine (v7 Migrations)<br/>FTS5 Conversations, Notes, action_logs (cap 500)"]
+        Factory["AIProviderFactory + SharedGenerationCoordinator"]
+        OllamaProvider["OllamaAIProvider (Async httpx Stream)"]
+        EmbeddedProvider["EmbeddedAIProvider (llama-server GGUF)"]
+        MockProvider["MockAIProvider (Zero-Resource Offline Fallback)"]
     end
 
-    subgraph Engine ["Independent Local Inference Engine"]
-        OllamaDaemon["Ollama Service (127.0.0.1:11434)"]
-        Gemma["gemma3:1b (Resident in RAM)"]
+    subgraph OS ["Host OS & Local Runtimes"]
+        OllamaDaemon["Ollama Daemon (127.0.0.1:11434)"]
+        SafeOS["Windows Allowlisted Apps, Folders & HTTPS URLs<br/>(subprocess shell=False, never raw shell)"]
+        Win32["Win32 API (GlobalMemoryStatusEx / GetSystemTimes)"]
     end
 
     React --> APIClient
     Island --> APIClient
-    APIClient -->|HTTP / SSE| FastAPI
-    Electron --> IPC
-    IPC --> ProcMgr
-    ProcMgr -->|Spawns PID & registers owned| FastAPI
-    FastAPI --> ResMgr
-    FastAPI --> DB
-    FastAPI --> Factory
+    Electron --> Lifecycle
+    Electron --> ProcMgr
+    ProcMgr -->|Spawns & shuts down cleanly| HostGuard
+    APIClient -->|HTTP / SSE| HostGuard
+    HostGuard --> SessionAuth
+    SessionAuth --> ActionRouter
+    SessionAuth --> ResMgr
+    SessionAuth --> Scrubber
+    SessionAuth --> Factory
+    ActionRouter -->|Direct open_app / open_folder / [browser, url]| SafeOS
+    ActionRouter -->|Logs & Plan Storage| DB
+    ResMgr --> Win32
+    Scrubber --> DB
     Factory --> OllamaProvider
+    Factory --> EmbeddedProvider
     Factory --> MockProvider
-    OllamaProvider -->|Localhost /api/chat stream| OllamaDaemon
-    OllamaDaemon --> Gemma
+    OllamaProvider -->|Localhost /api/chat| OllamaDaemon
 ```
 
 ---
 
 ## 2. Core Architectural Principles
 
-1. **Local-First and Zero Cloud Dependency:**
-   All token generation, embedding extraction, and persistence operate exclusively on `127.0.0.1`. No outbound network telemetry or remote API keys are utilized.
-2. **Strict Process Ownership Isolation:**
-   The desktop runtime maintains an explicit registry (`ownedPids: Set<number>`). Only child processes explicitly spawned by NEXUS (the FastAPI backend) are eligible for termination. Independently running services (such as Ollama) are never terminated on application exit.
-3. **Hard Resource Admission Boundaries:**
-   To guarantee that the host operating system and development tools (e.g., Google Antigravity) retain priority, inference requests must pass admission checks:
-   - Maximum system CPU utilization threshold: $\le 80.0\%$
-   - Minimum available RAM reserve: $\ge 2.0\text{ GB}$
-   User settings may tighten these limits (e.g., $70\%$ CPU or $2.5\text{ GB}$ RAM), but can never weaken them.
-4. **Transparent Model Ownership:**
-   Before executing inference, NEXUS inspects Ollama's resident model list (`/api/ps`). Models pre-existing in memory are classified as `external_unowned` and will never be unloaded by NEXUS. Models loaded through NEXUS are tracked as `nexus_managed` and safely unloaded via `keep_alive: 0` when cleaning up.
-5. **Decoupled Fallback:**
-   If the local Ollama daemon is offline or unreachable, `AIProviderFactory` switches to `MockAIProvider` with an explicit indicator in both the API and user interface.
+1. **Pre-Chat Level 2 Safe Action Routing & Prompt-Injection Isolation:**
+   Direct UI-typed prompts (`input_source == "user_typed"`) pass through `/api/actions/route` *before* reaching the chat LLM:
+   - Deterministic fuzzy + Hinglish matching resolves allowlisted local apps (`chrome`, `edge`, `vscode`, `antigravity`, `notepad`, `calculator`, `file explorer`) and user folders (`downloads`, `desktop`, `documents`, `pictures`, `videos`, `music`) via `subprocess.Popen(..., shell=False)`.
+   - Any web step (`https://` URLs or search URLs) stages **one Plan Card** (`Approve / Edit / Deny`) instead of executing silently or simulating keystrokes. Paired browser + URL plans launch the target browser executable directly with the validated URL argument list.
+   - Level 3+ requests (typing, clicking, file deletion, sending email) refuse concisely without falling back to hallucinated chat, proposing a safe `open_url` alternative when paired with Chrome/Edge.
+   - Non-user inputs (`attached_context`, clipboard summaries, web research text, or memory items) are blocked from triggering actions (`input_source != "user_typed"`).
+2. **Strict Loopback Authentication (`X-NEXUS-Token` & Host Guard):**
+   Electron generates a cryptographically random 256-bit `SESSION_TOKEN` per launch, injects it into the child FastAPI process, and serves it over context-isolated IPC only to verified renderer frames. Protected endpoints enforce `X-NEXUS-Token` and reject non-local `Host` headers.
+3. **Hard Hardware Admission Boundaries:**
+   Inference requests fail closed unless Win32 telemetry confirms `CPU <= 80.0%` and `Available RAM >= 2.0 GB` (or stricter user-configured thresholds). `Phi-4-mini` requires both explicit UI confirmation and `>= 4.0 GB` free RAM. `SharedGenerationCoordinator` enforces single-model residence across providers.
+4. **Owned-Process Isolation & Clean Exit State Machine:**
+   `ProcessManager` tracks only child PIDs spawned by NEXUS; external Ollama daemons are never terminated. Clicking the main window close button exits NEXUS cleanly (destroying `companionWindow`, stopping the backend, and quitting), while Mini Mode remains explicitly reachable via the header **Mini Mode** button, `Alt+Space`, or the system tray (`companion:close` hides the expanded pill cleanly).
+5. **Versioned SQLite Persistence (`v7`) & Safety-Net Scrubber:**
+   Schema changes flow through sequential `PRAGMA user_version` migrations (`0001`–`0007`) with automatic pre-migration WAL backups. Memory writes run through regex credential scrubbing, FTS5 keeps conversations/messages indexed, and `action_logs` retains the newest `500` records.
 
 ---
 
 ## 3. Component Breakdown
 
 ### 3.1 Presentation Layer (`frontend/`)
-- Built with React 19, TypeScript, Vite, and Tailwind CSS.
-- **`ConversationWorkspace.tsx`:** Primary conversational view supporting progressive SSE token streaming, inline speed telemetry, and an interactive Stop Generation control wired to an `AbortController`.
-- **`DynamicIsland.tsx`:** A compact companion interface displaying real-time CPU utilization and active task state.
-- **`SettingsView.tsx`:** System threshold configuration panel exposing resource boundary controls and hardware telemetry.
+- Built with React 19, TypeScript, Vite, and Tailwind CSS in a dark Obsidian theme.
+- **`ConversationWorkspace.tsx`:** Primary chat workspace with FTS5 history, pre-chat Level 2 action interception (`PlanCard` Approve/Edit/Deny, typo suggestion chips), inline SSE speed telemetry, AbortController mid-stream cancellation, and explicit read-only clipboard/file summarize helpers.
+- **`DynamicIsland.tsx` & `GrokBlob.tsx`:** Top-center `#companion` pill overlay featuring cosmic orb eye tracking, waveform indicators, quick commands with Level 2 approval controls, Minimize (`-`), and Close (`X` -> `companion:close`).
+- **`ActionLogView.tsx`, `ResearchView.tsx`, `MemoryManager.tsx`, `ProjectList.tsx`, `SettingsView.tsx`:** Dedicated views reachable via the 2x3 `Sidebar` grid (`Chat`, `Projects`, `Research`, `Actions`, `Memory`, `Settings`).
 
 ### 3.2 Desktop Lifecycle Layer (`desktop/`)
-- Electron container managing native window state and child process management.
-- **`main.ts`:** Implements window close interception: clicking the window close button hides the main window into the companion rather than terminating it, avoiding recursive close loops through an explicit `isExplicitQuitting` state machine.
-- **`processManager.ts`:** Manages the lifecycle of the FastAPI backend. Strictly isolates owned PIDs to protect external developer processes.
+- **`main.ts` & `preload.ts`:** Dual-window Electron host enforcing mutual visibility (`Main` vs `#companion`), global `Alt+Space` toggle, system tray controls, clean quit on main window close (`isExplicitQuitting`), and context-isolated IPC handlers (`system:session-token`, `companion:close`, `dialog:pick-file`, `dialog:pick-folder`).
+- **`processManager.ts`:** Spawns the Uvicorn FastAPI service on `127.0.0.1:8765`, monitors health, and shuts down only NEXUS-owned child PIDs on exit.
 
 ### 3.3 Core Backend Services (`backend/app/`)
-- **`api/ai_provider.py`:** Exposes `/api/ai/status`, `/api/ai/models`, `/api/ai/chat`, and `/api/ai/stream`.
-- **`services/resource_mgr.py`:** Low-frequency (5s) system telemetry sampler using Windows Win32 API calls (`GlobalMemoryStatusEx` and `GetSystemTimes`).
-- **`services/ai/ollama.py`:** Implements asynchronous token streaming via `httpx.AsyncClient` connected to Ollama's `/api/chat`.
-- **`services/ai/factory.py`:** Dynamic provider resolution with visible fallback notifications.
-- **`db/database.py`:** SQLite database utilizing WAL mode and transactional system settings persistence.
+- **`core/security.py`:** `HostValidationMiddleware` and `SessionAuthMiddleware` enforcing `X-NEXUS-Token`.
+- **`api/actions.py` & `services/actions.py`:** Level 2 action router, fuzzy + Hinglish parser, Stage B strict-JSON classifier, `shell=False` OS dispatcher, and bounded `action_logs` persistence.
+- **`api/ai_provider.py` & `services/ai/`:** Async `httpx` Ollama streaming (`ollama.py`), embedded `llama-server` GGUF provider (`embedded.py`), offline `mock.py`, and shared lock coordinator (`factory.py`).
+- **`services/resource_mgr.py` & `services/scrubber.py`:** Win32 telemetry admission checks and credential pattern scrubber.
+- **`api/conversations.py`, `api/notes.py`, `api/research.py`, `api/workspace.py`:** FTS5 chat persistence, notes/due reminders, permission-gated web research, and read-only folder inspection.
+- **`db/database.py` & `db/migrations/`:** SQLite WAL engine with automated backups and numbered migrations (`0001`–`0007`).

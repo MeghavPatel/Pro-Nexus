@@ -12,7 +12,9 @@ import {
   NoteItem,
   WorkspaceTreeResponse,
   WorkspaceFileReadResponse,
-  ResearchRequestItem
+  ResearchRequestItem,
+  Level2RouteResponse,
+  Level2ActionLog
 } from '../types';
 
 const API_BASE = 'http://127.0.0.1:8765/api';
@@ -418,5 +420,44 @@ export const api = {
       }),
     delete: (id: string) =>
       safeFetch<any>(`${API_BASE}/research/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  },
+
+  actions: {
+    route: async (message: string, inputSource: string = 'user_typed'): Promise<Level2RouteResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`${API_BASE}/actions/route`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ message, input_source: inputSource })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    },
+    executePlan: async (planId: string, approved: boolean, editedQuery?: string): Promise<Level2RouteResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`${API_BASE}/actions/execute-plan`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ plan_id: planId, approved, edited_query: editedQuery })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    confirmSuggestion: async (action: string, target: string): Promise<Level2RouteResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await fetch(`${API_BASE}/actions/confirm-suggestion`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action, target })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    logs: (limit: number = 50): Promise<Level2ActionLog[]> =>
+      safeFetch<Level2ActionLog[]>(`${API_BASE}/actions/logs?limit=${limit}`, undefined, []),
+    allowlist: (): Promise<{ apps: { id: string; display: string }[]; folders: string[] }> =>
+      safeFetch(`${API_BASE}/actions/allowlist`, undefined, { apps: [], folders: [] })
   }
 };

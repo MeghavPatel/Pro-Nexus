@@ -191,10 +191,17 @@ async function createMainWindow(): Promise<void> {
     if (isExplicitQuitting) {
       return;
     }
-    // Closing via window X hides to background Mini Mode if user keeps background companion ready;
-    // explicit Exit in UI or Tray Quit terminates completely.
+    // Closing the main window exits NEXUS cleanly (never leave Mini Dynamic Island orphaned).
     event.preventDefault();
-    void enterMiniMode();
+    isExplicitQuitting = true;
+    if (companionWindow && !companionWindow.isDestroyed()) {
+      companionWindow.hide();
+      companionWindow.destroy();
+      companionWindow = null;
+    }
+    void processMgr.stopAll().finally(() => {
+      app.quit();
+    });
   });
 
   mainWindow.on('closed', () => {
@@ -473,6 +480,11 @@ ipcMain.on('app:exit', async (event) => {
   if (!isTrustedRendererFrame(event)) return;
   if (isExplicitQuitting) return;
   isExplicitQuitting = true;
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.hide();
+    companionWindow.destroy();
+    companionWindow = null;
+  }
   await processMgr.stopAll();
   app.quit();
 });
@@ -490,6 +502,13 @@ ipcMain.on('app:enter-mini-mode', (event) => {
 ipcMain.on('app:enter-main-mode', (event) => {
   if (!isTrustedRendererFrame(event)) return;
   void enterMainMode();
+});
+
+ipcMain.on('companion:close', (event) => {
+  if (!isTrustedRendererFrame(event)) return;
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.hide();
+  }
 });
 
 ipcMain.on('companion:toggle', (event) => {
@@ -603,6 +622,11 @@ app.on('will-quit', () => {
 
 app.on('before-quit', async () => {
   isExplicitQuitting = true;
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.hide();
+    companionWindow.destroy();
+    companionWindow = null;
+  }
   await processMgr.stopAll();
 });
 

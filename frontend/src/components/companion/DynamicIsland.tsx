@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Clipboard, Square, Send, X } from 'lucide-react';
+import { ArrowUpRight, Clipboard, Minus, Play, Square, Send, X } from 'lucide-react';
 import { GrokBlob } from './GrokBlob';
-import { BackgroundTaskState, CompanionEyeState } from '../../types';
+import { BackgroundTaskState, CompanionEyeState, Level2RouteResponse } from '../../types';
 import { api } from '../../services/api';
 
 interface DynamicIslandProps {
@@ -29,6 +29,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   });
   const [quickPrompt, setQuickPrompt] = useState('');
   const [quickReply, setQuickReply] = useState('');
+  const [pendingRoute, setPendingRoute] = useState<Level2RouteResponse | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -112,7 +113,21 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
 
     setQuickPrompt('');
     setQuickReply('');
+    setPendingRoute(null);
     setIsStreaming(true);
+
+    // Route through Level 2 Actions BEFORE LLM chat
+    try {
+      const routeRes = await api.actions.route(prompt, 'user_typed');
+      if (routeRes.handled) {
+        setQuickReply(routeRes.reply || 'Done.');
+        if (routeRes.mode === 'plan_pending' || routeRes.mode === 'needs_confirmation') {
+          setPendingRoute(routeRes);
+        }
+        setIsStreaming(false);
+        return;
+      }
+    } catch (_) {}
 
     const controller = new AbortController();
     abortRef.current = controller;
@@ -160,6 +175,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     const clipped = clip.trim().slice(0, 4000);
     setQuickPrompt('');
     setQuickReply('');
+    setPendingRoute(null);
     setIsStreaming(true);
 
     const controller = new AbortController();
@@ -202,6 +218,12 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
         setIsExpanded((prev) => !prev);
       }, 220);
     }
+  };
+
+  const handleCloseIsland = () => {
+    setIsExpanded(false);
+    setPendingRoute(null);
+    window.nexusAPI?.companion?.close?.();
   };
 
   if (!isExpanded) {
@@ -252,14 +274,24 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
             <h4 className="text-[13px] font-semibold text-white truncate">
               {statusHeadline}
             </h4>
-            <button
-              type="button"
-              onClick={() => setIsExpanded(false)}
-              className="p-0.5 text-slate-400 hover:text-white rounded transition-colors"
-              title="Collapse pill"
-            >
-              <X className="w-3.5 h-3.5" />
-            </button>
+            <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => setIsExpanded(false)}
+                className="p-0.5 text-slate-400 hover:text-white rounded transition-colors"
+                title="Collapse pill"
+              >
+                <Minus className="w-3.5 h-3.5" />
+              </button>
+              <button
+                type="button"
+                onClick={handleCloseIsland}
+                className="p-0.5 text-slate-400 hover:text-red-400 rounded transition-colors"
+                title="Close Mini Island"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
           <p className="text-[11px] text-slate-400 line-clamp-1 mt-0.5">
             {statusSubtitle}
@@ -267,8 +299,51 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
         </div>
       </div>
 
-      {/* Middle: Progress Bar (background task) OR Quick Ask Input */}
-      {bgTask.active ? (
+      {/* Middle: Pending Action Approval OR Progress Bar OR Quick Ask Input */}
+      {pendingRoute ? (
+        <div className="flex items-center justify-between gap-2 bg-white/[0.06] border border-amber-500/35 rounded-lg px-2.5 py-1">
+          <span className="text-[11px] text-amber-200 truncate flex-1">
+            {pendingRoute.reply}
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                if (pendingRoute.plan_id) {
+                  void api.actions.executePlan(pendingRoute.plan_id, false).catch(() => {});
+                }
+                setPendingRoute(null);
+                setQuickReply('Cancelled.');
+              }}
+              className="px-2 py-0.5 rounded bg-white/[0.06] text-[10.5px] text-slate-300"
+            >
+              Deny
+            </button>
+            <button
+              type="button"
+              onClick={async () => {
+                const cur = pendingRoute;
+                setPendingRoute(null);
+                try {
+                  if (cur.mode === 'plan_pending' && cur.plan_id) {
+                    const r = await api.actions.executePlan(cur.plan_id, true);
+                    setQuickReply(r.reply || 'Done.');
+                  } else if (cur.mode === 'needs_confirmation' && cur.suggestion) {
+                    const r = await api.actions.confirmSuggestion(cur.suggestion.action, cur.suggestion.target);
+                    setQuickReply(r.reply || 'Done.');
+                  }
+                } catch (err: any) {
+                  setQuickReply(err?.message || 'Failed');
+                }
+              }}
+              className="flex items-center gap-1 px-2.5 py-0.5 rounded bg-emerald-500/25 border border-emerald-500/40 text-[10.5px] font-semibold text-emerald-200"
+            >
+              <Play className="w-2.5 h-2.5" />
+              <span>Approve</span>
+            </button>
+          </div>
+        </div>
+      ) : bgTask.active ? (
         <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden my-1">
           <div
             className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-violet-400 transition-all duration-300"

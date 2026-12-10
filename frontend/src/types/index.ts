@@ -1,4 +1,4 @@
-export type NavigationTab = 'chat' | 'projects' | 'discovery' | 'research' | 'memory' | 'settings';
+export type NavigationTab = 'chat' | 'projects' | 'discovery' | 'research' | 'actions' | 'memory' | 'settings';
 
 export interface Project {
   id: string;
@@ -8,6 +8,51 @@ export interface Project {
   spec?: ProjectSpecification;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface Level2PlanStep {
+  action: 'open_app' | 'open_folder' | 'open_url';
+  target: string;
+  display: string;
+  editable_query?: string;
+  search_engine?: 'google' | 'youtube' | 'url';
+}
+
+export interface Level2ActionLog {
+  id: number;
+  action: 'open_app' | 'open_folder' | 'open_url' | 'rejected';
+  target: string;
+  result: string;
+  created_at: string;
+}
+
+export interface Level2Suggestion {
+  action: 'open_app' | 'open_folder';
+  target: string;
+  display: string;
+}
+
+export interface Level2RouteResponse {
+  handled: boolean;
+  executed?: boolean;
+  mode:
+    | 'chat'
+    | 'executed'
+    | 'plan_pending'
+    | 'needs_confirmation'
+    | 'unsupported_app'
+    | 'blocked_level3'
+    | 'rejected'
+    | 'failed'
+    | 'denied';
+  action?: string;
+  target?: string;
+  reply?: string;
+  plan_id?: string;
+  steps?: Level2PlanStep[];
+  suggestion?: Level2Suggestion;
+  log?: Level2ActionLog | null;
+  logs?: Level2ActionLog[];
 }
 
 export interface DiscoveryQuestion {
@@ -70,6 +115,51 @@ export interface MemoryItem {
   updated_at?: string;
 }
 
+export interface Level2PlanStep {
+  action: 'open_app' | 'open_folder' | 'open_url';
+  target: string;
+  display: string;
+  editable_query?: string;
+  search_engine?: 'google' | 'youtube' | 'url';
+}
+
+export interface Level2ActionLog {
+  id: number;
+  action: 'open_app' | 'open_folder' | 'open_url' | 'rejected';
+  target: string;
+  result: string;
+  created_at: string;
+}
+
+export interface Level2Suggestion {
+  action: 'open_app' | 'open_folder';
+  target: string;
+  display: string;
+}
+
+export interface Level2RouteResponse {
+  handled: boolean;
+  executed?: boolean;
+  mode:
+    | 'chat'
+    | 'executed'
+    | 'plan_pending'
+    | 'needs_confirmation'
+    | 'unsupported_app'
+    | 'blocked_level3'
+    | 'rejected'
+    | 'failed'
+    | 'denied';
+  action?: string;
+  target?: string;
+  reply?: string;
+  plan_id?: string;
+  steps?: Level2PlanStep[];
+  suggestion?: Level2Suggestion;
+  log?: Level2ActionLog | null;
+  logs?: Level2ActionLog[];
+}
+
 export interface ConversationSummary {
   id: string;
   title: string;
@@ -128,6 +218,51 @@ export interface NoteItem {
   updated_at?: string;
 }
 
+export interface Level2PlanStep {
+  action: 'open_app' | 'open_folder' | 'open_url';
+  target: string;
+  display: string;
+  editable_query?: string;
+  search_engine?: 'google' | 'youtube' | 'url';
+}
+
+export interface Level2ActionLog {
+  id: number;
+  action: 'open_app' | 'open_folder' | 'open_url' | 'rejected';
+  target: string;
+  result: string;
+  created_at: string;
+}
+
+export interface Level2Suggestion {
+  action: 'open_app' | 'open_folder';
+  target: string;
+  display: string;
+}
+
+export interface Level2RouteResponse {
+  handled: boolean;
+  executed?: boolean;
+  mode:
+    | 'chat'
+    | 'executed'
+    | 'plan_pending'
+    | 'needs_confirmation'
+    | 'unsupported_app'
+    | 'blocked_level3'
+    | 'rejected'
+    | 'failed'
+    | 'denied';
+  action?: string;
+  target?: string;
+  reply?: string;
+  plan_id?: string;
+  steps?: Level2PlanStep[];
+  suggestion?: Level2Suggestion;
+  log?: Level2ActionLog | null;
+  logs?: Level2ActionLog[];
+}
+
 export interface WorkspaceFileEntry {
   path: string;
   size_bytes: number;
@@ -169,6 +304,51 @@ export interface ResearchRequestItem {
   disclaimer: string;
   created_at?: string;
   updated_at?: string;
+}
+
+export interface Level2PlanStep {
+  action: 'open_app' | 'open_folder' | 'open_url';
+  target: string;
+  display: string;
+  editable_query?: string;
+  search_engine?: 'google' | 'youtube' | 'url';
+}
+
+export interface Level2ActionLog {
+  id: number;
+  action: 'open_app' | 'open_folder' | 'open_url' | 'rejected';
+  target: string;
+  result: string;
+  created_at: string;
+}
+
+export interface Level2Suggestion {
+  action: 'open_app' | 'open_folder';
+  target: string;
+  display: string;
+}
+
+export interface Level2RouteResponse {
+  handled: boolean;
+  executed?: boolean;
+  mode:
+    | 'chat'
+    | 'executed'
+    | 'plan_pending'
+    | 'needs_confirmation'
+    | 'unsupported_app'
+    | 'blocked_level3'
+    | 'rejected'
+    | 'failed'
+    | 'denied';
+  action?: string;
+  target?: string;
+  reply?: string;
+  plan_id?: string;
+  steps?: Level2PlanStep[];
+  suggestion?: Level2Suggestion;
+  log?: Level2ActionLog | null;
+  logs?: Level2ActionLog[];
 }
 
 export interface ResourceMetrics {
@@ -254,6 +434,7 @@ export interface NexusBridge {
     onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
     setExpanded?: (expanded: boolean) => void;
+    close?: () => void;
     reportBackgroundTask?: (task: BackgroundTaskState) => void;
   };
 }

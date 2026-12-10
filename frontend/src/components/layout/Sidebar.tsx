@@ -3,6 +3,7 @@ import {
   MessageSquare,
   FolderGit2,
   Scale,
+  Zap,
   Database,
   Settings,
   Plus,
@@ -121,6 +122,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     { id: 'chat', label: 'Chat', icon: MessageSquare },
     { id: 'projects', label: 'Projects', icon: FolderGit2 },
     { id: 'research', label: 'Research', icon: Scale },
+    { id: 'actions', label: 'Actions', icon: Zap },
     { id: 'memory', label: 'Memory', icon: Database },
     { id: 'settings', label: 'Settings', icon: Settings },
   ];
@@ -305,9 +307,9 @@ export const Sidebar: React.FC<SidebarProps> = ({
         )}
       </div>
 
-      {/* Bottom 5-Tab Icon Strip */}
-      <div className="border-t border-white/[0.07] px-2 py-2.5 shrink-0">
-        <div className={`grid ${isCollapsed ? 'grid-cols-1 gap-1' : 'grid-cols-5 gap-1'}`}>
+      {/* Bottom Navigation Strip (2 clean rows of 3 to avoid cramping) */}
+      <div className="border-t border-white/[0.07] px-2 py-2 shrink-0">
+        <div className={`grid ${isCollapsed ? 'grid-cols-1 gap-1' : 'grid-cols-3 gap-1.5'}`}>
           {bottomNav.map((item) => {
             const Icon = item.icon;
             const isActive =
@@ -318,16 +320,17 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 type="button"
                 onClick={() => onSelectTab(item.id)}
                 title={item.label}
-                className={`relative flex flex-col items-center justify-center gap-1 py-1.5 rounded-lg transition-colors ${
+                className={`relative flex flex-col items-center justify-center gap-0.5 py-1.5 px-1 rounded-lg transition-colors min-w-0 ${
                   isActive
-                    ? 'text-slate-100 bg-white/[0.06]'
-                    : 'text-slate-500 hover:text-slate-200 hover:bg-white/[0.03]'
+                    ? 'text-slate-100 bg-white/[0.08]'
+                    : 'text-slate-400 hover:text-slate-100 hover:bg-white/[0.04]'
                 }`}
               >
-                <Icon className="w-4 h-4" />
-                {!isCollapsed && <span className="text-[10.5px] font-medium">{item.label}</span>}
-                {item.id === 'settings' && (
-                  <span className="absolute top-1.5 right-2.5 w-1.5 h-1.5 rounded-full bg-slate-400/70" />
+                <Icon className="w-4 h-4 shrink-0" />
+                {!isCollapsed && (
+                  <span className="text-[10.5px] font-medium truncate max-w-full leading-tight">
+                    {item.label}
+                  </span>
                 )}
               </button>
             );

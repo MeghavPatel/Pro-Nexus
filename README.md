@@ -8,14 +8,17 @@
 
 # NEXUS
 
-**Local-First AI Desktop Workspace with Real-Time Hardware Resource Guardrails**
+**Local-First AI Desktop Workspace with Safe PC Actions & Real-Time Hardware Guardrails**
 
-[![License: Pending](https://img.shields.io/badge/License-MIT%20%2F%20Apache%202.0%20(Pending)-blue.svg)](#license)
 [![Python: 3.11+](https://img.shields.io/badge/Python-3.11%2B-blue.svg)](https://www.python.org/)
-[![FastAPI](https://img.shields.io/badge/Backend-FastAPI-green.svg)](https://fastapi.tiangolo.com/)
+[![FastAPI](https://img.shields.io/badge/Backend-FastAPI%20(:8765)-green.svg)](https://fastapi.tiangolo.com/)
 [![Electron](https://img.shields.io/badge/Desktop-Electron-47848F.svg)](https://www.electronjs.org/)
-[![React](https://img.shields.io/badge/Frontend-React%20%2B%20TypeScript-61DAFB.svg)](https://react.dev/)
-[![Tests: 42/42 Passed](https://img.shields.io/badge/Tests-42%2F42%20Passing-brightgreen.svg)](docs/TESTING.md)
+[![React](https://img.shields.io/badge/Frontend-React%2019%20%2B%20TypeScript-61DAFB.svg)](https://react.dev/)
+[![Tests: 131 Passing](https://img.shields.io/badge/Tests-131%2F131%20Passing-brightgreen.svg)](docs/TESTING.md)
+
+<br/>
+
+<img src="./assets/nexus_showcase.jpg" alt="NEXUS Workspace & Mini Dynamic Island Showcase" width="100%" />
 
 </div>
 
@@ -23,92 +26,107 @@
 
 ## Overview
 
-**NEXUS** is an intelligent, privacy-preserving desktop workspace designed to run small language models locally while actively protecting host hardware responsiveness. 
+**NEXUS** is an Obsidian-themed, local-first personal AI desktop workspace engineered to run small language models locally and execute allowlisted OS actions safely without saturating host hardware.
 
-Unlike traditional wrappers that run models uncapped and trigger system freezes or memory thrashing, NEXUS treats local resources (RAM and CPU) as finite, managed assets. Through a two-tier admission control engine, NEXUS continuously samples host telemetry, tracks running development workloads, and ensures the machine never crosses critical thermal or memory saturation thresholds.
+Instead of blindly forwarding action commands to an unconstrained chat model or saturating laptop memory, NEXUS puts a deterministic **Level 2 Action Router**, a **Win32 Hardware Admission Guard**, and **per-launch `X-NEXUS-Token` IPC security** ahead of local model inference (`Ollama` or standalone `llama-server` GGUF).
 
-NEXUS combines a full-sized **Workspace Window**, a persistent **Floating Companion Widget**, a local **FastAPI service**, and local **Ollama inference** (`gemma3:1b`) with real-time Server-Sent Events (SSE) token streaming.
+- **Full Desktop Workspace (`NEXUS.exe`)**: Streaming chat with FTS5 searchable history, multi-model switcher, Projects + read-only folder inspection, Permissioned Research, Visible Memory with Secret Scrubber, Notes & Due Reminders, and the **Actions Log**.
+- **Grok-Style Mini Dynamic Island (`Alt+Space`)**: Compact top-center obsidian companion pill with eye-tracking orb animations, quick commands, clipboard helper, and clean dismiss controls (`X` closes cleanly, never orphaned on main window exit).
 
 ---
 
 ## Key Pillars & Engineering Guarantees
 
-- **Hardware Safety Floor**: Strictly enforces a minimum $2.0\text{ GB}$ free RAM reserve and $80\%$ maximum CPU ceiling before admitting any inference task. User settings can raise safety thresholds, but cannot weaken them.
-- **Strict Process Isolation**: Only manages child processes spawned directly by NEXUS. Existing background services (such as independent Ollama daemons) are never terminated or sent unload signals.
-- **Zero Cloud Leakage**: All computation, inference, and telemetry remain strictly bound to the local loopback interface (`127.0.0.1`).
-- **Antigravity Workload Priority**: Continuously monitors for active IDE and developer processes, dynamically deprioritizing or deferring background AI tasks when development activity spikes.
-- **Real-Time Token Streaming**: Streams tokens from local models over SSE with progressive frontend Markdown rendering.
+- **Safe Level 2 PC Action Layer**: Deterministic + typo-tolerant router (`"open crome"`, `"file exploreer kholo"`, `"open crome and type youtub"`) runs *before* LLM chat. Allowlisted local apps/folders launch via `subprocess.Popen(..., shell=False)` and log to SQLite (`action_logs`). Multi-step/web tasks stage one **Approve / Edit / Deny** card per plan (`https://` only), and Level 3+ actions (typing, clicking, deleting, emailing) refuse cleanly in one line without falling back to hallucinated chat.
+- **Prompt-Injection Defense & Token Auth**: Actions execute strictly for direct `user_typed` UI input (`attached_context`, web pages, files, and memory never trigger actions). Every backend route requires `X-NEXUS-Token` and passes `HostValidationMiddleware` on `127.0.0.1:8765`.
+- **Hardware Safety Floor**: Enforces a minimum $2.0\text{ GB}$ free RAM reserve and $\le 80\%$ CPU ceiling via Win32 APIs before admitting any inference request, with Single-Model Residence coordination.
+- **SQLite WAL + Versioned Migrations (`v7`)**: Automatic WAL pre-migration backups (`PRAGMA user_version`), FTS5 full-text message search, visible Memory Store guarded by regex secret scrubbing, and bounded retention caps.
+- **Dual Local Inference Backends**: Supports external Ollama (`127.0.0.1:11434`), standalone embedded `llama-server` GGUF inference, and an automatic `MockAIProvider` fallback when offline.
 
 ---
 
 ## System Architecture
 
-NEXUS employs a modular multi-tier desktop architecture:
+<div align="center">
+  <img src="./assets/nexus_architecture.jpg" alt="NEXUS Core System Architecture" width="100%" />
+</div>
 
-```
-┌────────────────────────────────────────────────────────┐
-│                   NEXUS Desktop Shell                  │
-│               (Electron Main Process)                  │
-│    ┌─────────────────────────┐  ┌────────────────────┐ │
-│    │     Main Workspace      │  │ Floating Companion │ │
-│    │     (React / Vite)      │  │   (Quick Prompt)   │ │
-│    └────────────┬────────────┘  └─────────┬──────────┘ │
-└─────────────────┼─────────────────────────┼────────────┘
-                  │   IPC / HTTP (127.0.0.1)│
-┌─────────────────▼─────────────────────────▼────────────┐
-│                    FastAPI Backend                     │
-│                (App Service on :8000)                  │
-│  ┌──────────────────────┐    ┌──────────────────────┐  │
-│  │   Resource Manager   │    │  Ollama AI Provider  │  │
-│  │ (Telemetry & Limits) │    │(Discovery & Streaming│  │
-│  └──────────┬───────────┘    └──────────┬───────────┘  │
-└─────────────┼───────────────────────────┼──────────────┘
-              │ Win32 API                 │ HTTP / SSE
-┌─────────────▼───────────┐    ┌──────────▼──────────────┐
-│  Host Operating System  │    │     Ollama Runtime      │
-│  (CPU & RAM Telemetry)  │    │   (127.0.0.1:11434)     │
-└─────────────────────────┘    └─────────────────────────┘
+```mermaid
+flowchart TB
+    subgraph UI ["Desktop & UI Layer (Electron + React 19)"]
+        Workspace["NEXUS Workspace<br/>(Chat, Plan Cards, Projects, Research, Actions, Memory)"]
+        Island["Mini Dynamic Island<br/>(Grok Blob Overlay, Quick Commands, Alt+Space)"]
+    end
+
+    subgraph IPC ["Electron Main Shell & Security Boundary"]
+        MainProc["Electron Main (main.ts)<br/>Strict Mutual Visibility & Clean Quit"]
+        ProcMgr["ProcessManager<br/>Owned Backend PID Registry"]
+        Auth["X-NEXUS-Token + HostValidationMiddleware<br/>(127.0.0.1:8765)"]
+    end
+
+    subgraph Backend ["FastAPI Core Services (:8765)"]
+        ActionRouter["Level 2 Action Router<br/>Typo + Hinglish + Stage B JSON Validator"]
+        ResMgr["ResourceManager<br/>Win32 Telemetry (<=80% CPU, >=2GB Free RAM)"]
+        DB["SQLite WAL Storage (v7)<br/>FTS5 History, Memory Scrubber, Notes, action_logs"]
+        Coordinator["AIProviderFactory + Generation Coordinator"]
+    end
+
+    subgraph Runtime ["Local Execution & Inference"]
+        Ollama["Ollama Daemon (:11434)<br/>Gemma 3:1B / Qwen 2.5 Coder 1.5B / Phi-4-mini"]
+        Embedded["Embedded llama-server<br/>Standalone GGUF Fallback"]
+        OSExec["Safe OS Execution<br/>shell=False Popen, Allowlisted Apps/Folders & HTTPS"]
+    end
+
+    Workspace -->|HTTPS / SSE + X-NEXUS-Token| Auth
+    Island -->|HTTPS / SSE + X-NEXUS-Token| Auth
+    MainProc --> ProcMgr
+    ProcMgr -->|Spawns & tracks owned PID| Auth
+    Auth --> ActionRouter
+    Auth --> ResMgr
+    Auth --> Coordinator
+    ActionRouter -->|Local Apps/Folders & Browser URLs| OSExec
+    ActionRouter -->|Audit Trail| DB
+    Coordinator --> DB
+    Coordinator --> Ollama
+    Coordinator --> Embedded
 ```
 
-Detailed architectural blueprints, lifecycle diagrams, and IPC communication protocols are documented in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
+Detailed architectural blueprints, lifecycle state machines, and IPC contracts are documented in [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md).
 
 ---
 
 ## Verified Hardware Benchmarks
 
-All benchmarks were captured on an ultrabook-tier reference machine (**Intel Core i3-1215U, 16 GB DDR4 RAM, Intel UHD Graphics, Windows 11**) to validate performance under genuine hardware constraints.
+Benchmarks were captured on an ultrabook-tier reference machine (**Intel Core i3-1215U, 16 GB DDR4 RAM, Intel UHD Graphics, Windows 11**) to verify headroom under real constraints.
 
 | Model | Parameter Size | Disk Footprint | Peak RAM During Inference | Inference Speed | System Stability |
 | :--- | :--- | :--- | :--- | :--- | :--- |
-| **Gemma 3:1B** *(Active)* | $1.0\text{ B}$ | $815\text{ MB}$ | $1.85\text{ GB}$ | $16.8\text{ tokens/sec}$ | **Rock Solid** ($<45\%$ CPU) |
-| **Qwen 2.5 Coder 1.5B** | $1.5\text{ B}$ | $986\text{ MB}$ | $2.10\text{ GB}$ | $14.2\text{ tokens/sec}$ | **Stable** ($<55\%$ CPU) |
-| **Phi-4-mini** *(Restricted)* | $3.8\text{ B}$ | $2.49\text{ GB}$ | $4.80\text{ GB}$ | $6.1\text{ tokens/sec}$ | **Heavy** (High thermal load) |
+| **Gemma 3:1B** *(Default Chat)* | $1.0\text{ B}$ | $815\text{ MB}$ | $1.85\text{ GB}$ | $16.8\text{ tokens/sec}$ | **Rock Solid** ($<45\%$ CPU) |
+| **Qwen 2.5 Coder 1.5B** *(Coding)* | $1.5\text{ B}$ | $986\text{ MB}$ | $2.10\text{ GB}$ | $14.2\text{ tokens/sec}$ | **Stable** ($<55\%$ CPU) |
+| **Phi-4-mini** *(Confirm Required)* | $3.8\text{ B}$ | $2.49\text{ GB}$ | $4.80\text{ GB}$ | $6.1\text{ tokens/sec}$ | **Heavy** (Requires $\ge 4\text{ GB}$ RAM) |
 | **Nomic Embed Text** | $137\text{ M}$ | $274\text{ MB}$ | $0.65\text{ GB}$ | Fast Batch | **Negligible Impact** |
 
-For complete methodology, concurrent benchmark data, and thermal recovery profiles, see [`docs/MODEL_BENCHMARKS.md`](docs/MODEL_BENCHMARKS.md) and [`benchmarks/`](benchmarks/).
+See [`docs/MODEL_BENCHMARKS.md`](docs/MODEL_BENCHMARKS.md) and [`benchmarks/`](benchmarks/) for full methodology and concurrent telemetry logs.
 
 ---
 
 ## Project Structure
 
-```
+```text
 nexus/
-├── assets/                  # Branding assets (banner, logo, favicon)
-├── backend/                 # Python 3.11+ FastAPI service
+├── assets/                          # Branding & architecture visuals (banner, logo, showcase, diagram)
+├── NEXUS.exe / NEXUS.vbs            # Windows silent launcher with custom icon
+├── backend/                         # Python 3.11+ FastAPI service (127.0.0.1:8765)
 │   ├── app/
-│   │   ├── api/             # API routes (ai_provider, resources)
-│   │   ├── core/            # Database and core config
-│   │   ├── db/              # SQLite schema & persistence
-│   │   └── services/        # AI providers, Resource Manager, Process Manager
-│   └── tests/               # 42 automated unit and integration tests
-├── desktop/                 # Electron main process & IPC handlers
-├── frontend/                # React 18 + Vite + TypeScript interface
-├── docs/                    # Technical architecture & specification documents
-├── benchmarks/              # Empirical hardware benchmarking logs & methodology
-├── ROADMAP.md               # Feature classification & implementation status
-├── CHANGELOG.md             # Version history & phase milestones
-├── CONTRIBUTING.md          # Development setup & contribution guidelines
-└── SECURITY.md              # Security model & vulnerability reporting
+│   │   ├── api/                     # actions, ai_provider, conversations, memory, notes, projects, research, resources, workspace
+│   │   ├── core/                    # Security middlewares (X-NEXUS-Token, Host guard) & config
+│   │   ├── db/migrations/           # Sequential PRAGMA user_version migrations (0001..0007)
+│   │   └── services/                # Level 2 Action Layer, AI Providers (Ollama / llama-server / Mock), ResourceManager, Scrubber
+│   └── tests/                       # 131 automated unit & integration tests (isolated temp DBs)
+├── desktop/                         # Electron main process, ProcessManager & typed preload IPC bridge
+├── frontend/                        # React 19 + Vite + TypeScript Obsidian UI + Dynamic Island
+├── docs/                            # System architecture, security design, API & hardware specs
+└── benchmarks/                      # Empirical hardware benchmarking methodology & reports
 ```
 
 ---
@@ -118,7 +136,7 @@ nexus/
 ### Prerequisites
 - Python 3.11 or newer
 - Node.js 18+ and npm
-- [Ollama](https://ollama.ai) installed and running locally with Gemma 3:1B:
+- [Ollama](https://ollama.ai) running locally (or a local GGUF bundle for embedded `llama-server`):
   ```bash
   ollama pull gemma3:1b
   ```
@@ -129,61 +147,39 @@ cd backend
 python -m venv .venv
 # Windows PowerShell:
 .venv\Scripts\Activate.ps1
-# Linux / macOS:
-# source .venv/bin/activate
 pip install -r requirements.txt
 ```
 
 Run the backend manually:
 ```bash
-uvicorn app.main:app --host 127.0.0.1 --port 8000
+uvicorn app.main:app --host 127.0.0.1 --port 8765
 ```
 
-### 2. Frontend & Desktop Setup
+### 2. Frontend & Desktop Launch
 ```bash
-# Install frontend dependencies
-cd frontend
-npm install
+npm --prefix frontend install
+npm --prefix desktop install
 
-# Install desktop dependencies
-cd ../desktop
-npm install
-
-# Start development workspace
-npm run dev
+# Build production UI & Electron shell
+npm --prefix frontend run build
+npm --prefix desktop run build
 ```
+Then launch via **`NEXUS.exe`** (or run `create_desktop_shortcut.ps1` to pin NEXUS to your Windows Desktop).
 
 ---
 
 ## Running Test Suites
 
-NEXUS maintains a strict 100% pass rate on all automated tests:
-
 ```bash
-# Backend unit and integration tests (42 tests)
-python -m unittest discover -s backend/tests -p "test_*.py"
+# Backend unit and integration suite (131 tests, isolated from backend/data/nexus.db)
+python -m unittest discover -s backend/tests -p "test_*.py" -v
 
-# Frontend production build verification
+# Frontend production TypeScript & Vite build
 npm --prefix frontend run build
 
-# Electron TypeScript build verification
+# Electron TypeScript build
 npm --prefix desktop run build
 ```
-
----
-
-## Implementation Status
-
-| Milestone | Scope | Status |
-| :--- | :--- | :--- |
-| **Phase 1.0 - 1.7** | Electron shell, dual-window lifecycle, safe close, resource manager baseline, process ownership separation | **COMPLETED & VERIFIED** |
-| **Phase 2.1 - 2.2** | Ollama preflight audit, provider abstraction, non-invasive model discovery | **COMPLETED & VERIFIED** |
-| **Phase 2.3** | Gemma 3:1B live inference, SSE streaming API, React streaming UI | **COMPLETED & VERIFIED** |
-| **Phase 2.4** | On-demand coding assistant role switching (`qwen2.5-coder:1.5b`) | *PLANNED* |
-| **Phase 2.5** | High-consumption model confirmation modal (`phi4-mini`) | *PLANNED* |
-| **Phase 2.6** | On-demand vector memory embeddings (`nomic-embed-text`) | *PLANNED* |
-
-See [`ROADMAP.md`](ROADMAP.md) for detailed feature classification and future milestones.
 
 ---
 
@@ -193,15 +189,15 @@ See [`ROADMAP.md`](ROADMAP.md) for detailed feature classification and future mi
 - [Resource Management & Telemetry](docs/RESOURCE_MANAGEMENT.md)
 - [Model Benchmark Data & Concurrency](docs/MODEL_BENCHMARKS.md)
 - [Target Hardware Constraints Profile](docs/HARDWARE_PROFILE.md)
-- [Development History & Phase Commits](docs/DEVELOPMENT_HISTORY.md)
 - [Local Security & Privacy Design](docs/SECURITY_DESIGN.md)
 - [FastAPI Endpoint Reference](docs/API_REFERENCE.md)
 - [Test Suite Breakdown & Coverage](docs/TESTING.md)
 - [Known Hardware & Software Limitations](docs/KNOWN_LIMITATIONS.md)
+- [Development History & Phase Commits](docs/DEVELOPMENT_HISTORY.md)
 - [Future Engineering Milestones](docs/FUTURE_IMPROVEMENTS.md)
 
 ---
 
 ## License
 
-This project is currently evaluating between the **MIT License** and **Apache License 2.0**. See the final project transformation report for the licensing recommendation.
+This project evaluates between the **MIT License** and **Apache License 2.0**. See `ROADMAP.md` and `SECURITY.md` for governance details.

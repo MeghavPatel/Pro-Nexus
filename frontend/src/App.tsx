@@ -7,6 +7,7 @@ import { ProjectDiscovery } from './components/discovery/ProjectDiscovery';
 import { ProjectList } from './components/projects/ProjectList';
 import { MemoryManager } from './components/memory/MemoryManager';
 import { ResearchView } from './components/research/ResearchView';
+import { ActionLogView } from './components/actions/ActionLogView';
 import { SettingsView } from './components/settings/SettingsView';
 import { DynamicIsland } from './components/companion/DynamicIsland';
 import { Bell } from 'lucide-react';
@@ -391,6 +392,8 @@ export const App: React.FC = () => {
             )}
 
             {activeTab === 'research' && <ResearchView />}
+
+            {activeTab === 'actions' && <ActionLogView />}
 
             {activeTab === 'memory' && <MemoryManager />}
 

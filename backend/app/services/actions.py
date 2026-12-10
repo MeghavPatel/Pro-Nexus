@@ -1,0 +1,1026 @@
+"""
+Level 2 Safe Action Layer for NEXUS (Batches 1, 2A & 2B).
+
+Capabilities:
+- Level 1: Normal Chat (passed untouched to local LLM stream)
+- Level 2: Typo-tolerant deterministic + multi-step planner (`open_app`, `open_folder`, `open_url`),
+  with Hinglish verbs, optional strict-JSON Stage B small-model fallback, and single-card web approval.
+- Level 3+: Typing, clicking, deleting, sending email are explicitly refused in one concise line
+  (offering a safe Level 2 search alternative when paired with a browser).
+
+Security & Audit:
+- Actions trigger ONLY when `input_source == "user_typed"`.
+- Zero `shell=True`; spawns via resolved allowlist paths or `webbrowser.open(..., new=2)`.
+- Bounded `action_logs` retention (`MAX_ACTION_LOG_ROWS = 500`).
+"""
+from difflib import SequenceMatcher
+import ipaddress
+import json
+import os
+from pathlib import Path
+import re
+import shutil
+import subprocess
+from typing import Any, Dict, List, Optional, Tuple
+from urllib.parse import quote_plus, urlparse
+import uuid
+import webbrowser
+
+from pydantic import BaseModel, Field
+
+from app.db.database import get_db_cursor
+from app.services.ai.factory import AIProviderFactory
+
+MAX_ACTION_LOG_ROWS = 500
+FUZZY_AUTO_THRESHOLD = 0.84
+FUZZY_SUGGEST_THRESHOLD = 0.65
+
+SITE_ALLOWLIST: Dict[str, Tuple[str, str]] = {
+    "youtube": ("YouTube", "https://www.youtube.com"),
+    "google": ("Google", "https://www.google.com"),
+    "github": ("GitHub", "https://github.com"),
+    "gmail": ("Gmail", "https://mail.google.com"),
+}
+_OPEN_SITE_ALIASES: Dict[str, str] = {
+    "youtube": "youtube",
+    "you tube": "youtube",
+    "yt": "youtube",
+    "google": "google",
+    "github": "github",
+    "gmail": "gmail",
+}
+
+APP_ALLOWLIST: Dict[str, Dict[str, Any]] = {
+    "chrome": {
+        "display": "Chrome",
+        "reg_key": "chrome.exe",
+        "candidates": [
+            r"C:\Program Files\Google\Chrome\Application\chrome.exe",
+            r"C:\Program Files (x86)\Google\Chrome\Application\chrome.exe",
+            str(Path.home() / "AppData" / "Local" / "Google" / "Chrome" / "Application" / "chrome.exe"),
+        ],
+        "which": ["chrome.exe", "chrome"],
+    },
+    "edge": {
+        "display": "Edge",
+        "reg_key": "msedge.exe",
+        "candidates": [
+            r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
+            r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
+        ],
+        "which": ["msedge.exe", "msedge"],
+    },
+    "vscode": {
+        "display": "VS Code",
+        "reg_key": "Code.exe",
+        "candidates": [
+            str(Path.home() / "AppData" / "Local" / "Programs" / "Microsoft VS Code" / "Code.exe"),
+            r"C:\Program Files\Microsoft VS Code\Code.exe",
+        ],
+        "which": ["Code.exe", "code.cmd", "code"],
+    },
+    "antigravity": {
+        "display": "Antigravity",
+        "reg_key": "Antigravity.exe",
+        "candidates": [
+            str(Path.home() / "AppData" / "Local" / "Programs" / "Antigravity" / "Antigravity.exe"),
+        ],
+        "which": ["Antigravity.exe", "antigravity"],
+    },
+    "notepad": {
+        "display": "Notepad",
+        "reg_key": None,
+        "candidates": [r"C:\Windows\System32\notepad.exe"],
+        "which": ["notepad.exe", "notepad"],
+    },
+    "calculator": {
+        "display": "Calculator",
+        "reg_key": None,
+        "candidates": [r"C:\Windows\System32\calc.exe"],
+        "which": ["calc.exe", "calc"],
+    },
+    "file explorer": {
+        "display": "File Explorer",
+        "reg_key": None,
+        "candidates": [r"C:\Windows\explorer.exe"],
+        "which": ["explorer.exe", "explorer"],
+    },
+}
+
+APP_ALIASES: Dict[str, str] = {
+    "chrome": "chrome",
+    "google chrome": "chrome",
+    "edge": "edge",
+    "microsoft edge": "edge",
+    "msedge": "edge",
+    "vscode": "vscode",
+    "vs code": "vscode",
+    "code": "vscode",
+    "visual studio code": "vscode",
+    "antigravity": "antigravity",
+    "antigravity ide": "antigravity",
+    "notepad": "notepad",
+    "calculator": "calculator",
+    "calc": "calculator",
+    "file explorer": "file explorer",
+    "explorer": "file explorer",
+    "files": "file explorer",
+}
+
+ALLOWED_FOLDERS: Dict[str, Tuple[str, Path]] = {
+    "downloads": ("Downloads", Path.home() / "Downloads"),
+    "download": ("Downloads", Path.home() / "Downloads"),
+    "desktop": ("Desktop", Path.home() / "Desktop"),
+    "documents": ("Documents", Path.home() / "Documents"),
+    "document": ("Documents", Path.home() / "Documents"),
+    "docs": ("Documents", Path.home() / "Documents"),
+    "pictures": ("Pictures", Path.home() / "Pictures"),
+    "photos": ("Pictures", Path.home() / "Pictures"),
+    "videos": ("Videos", Path.home() / "Videos"),
+    "music": ("Music", Path.home() / "Music"),
+}
+
+_QUESTION_STARTS = (
+    "how ", "what ", "why ", "where ", "when ", "who ", "which ",
+    "explain ", "tell me", "can i ", "could you explain", "kya ", "kaise ",
+)
+_POLITE_PREFIX_RE = re.compile(
+    r"^(?:hey\s+nexus[,:\s]+|please\s+|zara\s+|can\s+you\s+(?:please\s+)?|could\s+you\s+(?:please\s+)?|would\s+you\s+(?:please\s+)?|will\s+you\s+)+",
+    re.IGNORECASE,
+)
+_SHELL_OR_PATH_RE = re.compile(
+    r"([a-zA-Z]:[/\\]|\\\\|&&|\|\||[;|`]|\$\(|\.(?:exe|bat|cmd|ps1|vbs|msi)\b)",
+    re.IGNORECASE,
+)
+_DOMAIN_OR_URL_RE = re.compile(
+    r"^(?:(https?|file|javascript|ftp)://)?([a-zA-Z0-9-]+(?:\.[a-zA-Z0-9-]+)+)(?::\d+)?(?:/[^\s]*)?$",
+    re.IGNORECASE,
+)
+_ACTION_VERBS = (
+    "open", "launch", "start", "run", "search", "google", "kholo", "chalao",
+    "chalu", "type", "click", "delete", "remove", "send", "mail", "email", "press",
+)
+_CLAUSE_SPLIT_RE = re.compile(
+    rf"\s*(?:,|\bthen\b|\bphir\b)\s*|\s+(?:and|aur)\s+(?:(?:in\s+that|in\s+it|inside\s+(?:that|it)|usme)\s+)?(?=(?:{'|'.join(_ACTION_VERBS)})\b)",
+    re.IGNORECASE,
+)
+_LEVEL3_VERB_LABELS: Tuple[Tuple[re.Pattern[str], str], ...] = (
+    (re.compile(r"^(?:type|enter\s+text|write\s+into|press)\b", re.IGNORECASE), "typing"),
+    (re.compile(r"^(?:click|double\s*click|right\s*click|tap)\b", re.IGNORECASE), "clicking"),
+    (re.compile(r"^(?:delete|remove|erase|unlink)\b", re.IGNORECASE), "deleting files"),
+    (re.compile(r"^(?:send\s+(?:an?\s+)?email|email\s+|mail\s+)\b", re.IGNORECASE), "sending email"),
+)
+_AMBIGUOUS_HINTS = ("pull up", "bring up", "show me", "go to", "visit", "check out")
+
+# Short-lived in-memory registry of pending multi-step web plans (requires explicit Approve)
+_PENDING_PLANS: Dict[str, Dict[str, Any]] = {}
+
+
+class StageBStep(BaseModel):
+    action: str = Field(..., pattern="^(open_app|open_folder|open_url)$")
+    target: str
+
+
+class StageBProposal(BaseModel):
+    action: Optional[str] = None
+    steps: Optional[List[StageBStep]] = None
+
+
+def _lookup_windows_app_path(exe_name: Optional[str]) -> Optional[str]:
+    if os.name != "nt" or not exe_name:
+        return None
+    try:
+        import winreg
+        subkey = rf"SOFTWARE\Microsoft\Windows\CurrentVersion\App Paths\{exe_name}"
+        for hive in (winreg.HKEY_CURRENT_USER, winreg.HKEY_LOCAL_MACHINE):
+            try:
+                with winreg.OpenKey(hive, subkey) as key:
+                    val, _ = winreg.QueryValueEx(key, None)
+                    if isinstance(val, str):
+                        cleaned = val.strip().strip('"')
+                        if cleaned and Path(cleaned).is_file():
+                            return cleaned
+            except OSError:
+                continue
+    except Exception:
+        pass
+    return None
+
+
+def resolve_allowlisted_app_executable(app_key: str) -> Optional[str]:
+    spec = APP_ALLOWLIST.get(app_key)
+    if not spec:
+        return None
+    for candidate in spec.get("candidates", []):
+        if Path(candidate).is_file():
+            return candidate
+    reg_hit = _lookup_windows_app_path(spec.get("reg_key"))
+    if reg_hit:
+        return reg_hit
+    for name in spec.get("which", []):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def _launch_process_safely(argv: List[str]) -> None:
+    kwargs: Dict[str, Any] = {"shell": False}
+    if os.name == "nt" and hasattr(subprocess, "DETACHED_PROCESS"):
+        kwargs["creationflags"] = subprocess.DETACHED_PROCESS
+    subprocess.Popen(argv, **kwargs)
+
+
+def _open_url_safely(url: str) -> None:
+    webbrowser.open(url, new=2)
+
+
+def _validate_open_url(raw_target: str) -> str:
+    candidate = (raw_target or "").strip().rstrip(".,;!?")
+    match = _DOMAIN_OR_URL_RE.match(candidate)
+    if not match:
+        raise ValueError(f"Invalid website or URL target '{raw_target}'.")
+
+    scheme = (match.group(1) or "https").lower()
+    if scheme != "https":
+        raise ValueError("Only HTTPS websites are allowed (insecure or local schemes blocked).")
+
+    host = match.group(2).lower()
+    if host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal", ".localhost")):
+        raise ValueError(f"Blocked internal hostname '{host}'.")
+
+    try:
+        ip_obj = ipaddress.ip_address(host)
+        if ip_obj.is_private or ip_obj.is_loopback or ip_obj.is_link_local or ip_obj.is_reserved:
+            raise ValueError(f"Blocked non-public IP '{host}'.")
+    except ValueError as exc:
+        if "Blocked non-public" in str(exc):
+            raise
+
+    normalized = candidate if candidate.lower().startswith("https://") else f"https://{candidate}"
+    parsed = urlparse(normalized)
+    if parsed.scheme != "https" or not parsed.netloc:
+        raise ValueError("Invalid HTTPS URL.")
+    return normalized
+
+
+def _build_search_url(query: str, engine: str = "google") -> str:
+    q = (query or "").strip()
+    if not q:
+        raise ValueError("Search query cannot be empty.")
+    if engine == "youtube":
+        return f"https://www.youtube.com/results?search_query={quote_plus(q)}"
+    return f"https://www.google.com/search?q={quote_plus(q)}"
+
+
+def _clean_phrase_key(target: str) -> str:
+    tokens = re.sub(r"\s+", " ", (target or "").strip().lower()).split()
+    noise_edge = {"the", "my", "a", "an", "app", "application", "folder", "directory", "site", "website", "please"}
+    while tokens and tokens[0] in {"the", "my", "a", "an"}:
+        tokens.pop(0)
+    while tokens and tokens[-1] in noise_edge:
+        tokens.pop()
+    return " ".join(tokens)
+
+
+def _fuzzy_match_key(candidate: str, choices: Dict[str, Any]) -> Tuple[Optional[str], float]:
+    """Return best matching key and SequenceMatcher ratio against a code-defined dictionary."""
+    if candidate in choices:
+        return candidate, 1.0
+    best_key: Optional[str] = None
+    best_score = 0.0
+    for key in choices:
+        score = SequenceMatcher(None, candidate, key).ratio()
+        if score > best_score:
+            best_score = score
+            best_key = key
+    return best_key, best_score
+
+
+def _extract_clause_action_target(clause: str) -> Tuple[Optional[str], Optional[str]]:
+    """
+    Parse a single clause into (verb_category, target).
+    verb_category: 'open' | 'search' | None
+    """
+    raw = " ".join((clause or "").strip().split())
+    if not raw:
+        return None, None
+    low = raw.lower()
+
+    # Search imperatives
+    m_search = re.match(
+        r"^(?:please\s+|zara\s+)?(?:search|google|look\s+up)(?:\s+(?:the\s+web|web|on\s+google))?(?:\s+for)?\s+(.+)$",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_search:
+        q = re.sub(r"\s+(?:karo|please)$", "", m_search.group(1).strip(), flags=re.IGNORECASE).strip()
+        return ("search", q) if q else (None, None)
+
+    m_yt = re.match(r"^youtube\s+(?:pe|par|on)?\s*(.+?)\s+(?:search\s+karo|search)$", raw, flags=re.IGNORECASE)
+    if m_yt:
+        return ("search_yt", m_yt.group(1).strip())
+
+    # Open / launch prefixes (English + Hinglish)
+    m_open_pre = re.match(
+        r"^(?:please\s+|zara\s+)?(?:open|launch|start|run|kholo|chalao|chalu\s+karo)\s+(.+)$",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_open_pre:
+        t = re.sub(r"\s+(?:please|karo|kholo|now)$", "", m_open_pre.group(1).strip(), flags=re.IGNORECASE).strip()
+        return ("open", t) if t else (None, None)
+
+    # Open / launch suffixes (Hinglish: "crome kholo", "crome chalu karo", "downloads open karo")
+    m_open_suf = re.match(
+        r"^(.+?)\s+(?:kholo|chalu\s+karo|open\s+karo|launch\s+karo|start\s+karo|chalao)$",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_open_suf:
+        return ("open", m_open_suf.group(1).strip())
+
+    # High-confidence typo in leading verb (e.g., "opan crome", "opne notepad", "launc chrome")
+    parts = raw.split(None, 1)
+    if len(parts) == 2 and len(parts[0]) >= 4:
+        verb_tok = parts[0].lower()
+        verb_choices = ("open", "launch", "start", "kholo")
+        if max(SequenceMatcher(None, verb_tok, v).ratio() for v in verb_choices) >= 0.75:
+            t = re.sub(r"\s+(?:please|karo|kholo|now)$", "", parts[1].strip(), flags=re.IGNORECASE).strip()
+            return ("open", t) if t else (None, None)
+
+    return None, None
+
+
+def _resolve_single_clause(clause: str) -> Dict[str, Any]:
+    """Classify one clause deterministically into step / suggestion / blocked / unknown / chat."""
+    raw = " ".join((clause or "").strip().split())
+    if not raw:
+        return {"kind": "empty"}
+
+    # Check explicit Level 3+ unsupported verbs (typing, clicking, deleting, email)
+    for pattern, capability_label in _LEVEL3_VERB_LABELS:
+        if pattern.match(raw):
+            remainder = pattern.sub("", raw).strip()
+            return {
+                "kind": "level3_blocked",
+                "capability": capability_label,
+                "remainder": remainder,
+                "raw": raw,
+            }
+
+    verb, raw_target = _extract_clause_action_target(raw)
+    if not verb or not raw_target:
+        return {"kind": "unmatched", "raw": raw}
+
+    if _SHELL_OR_PATH_RE.search(raw_target):
+        return {
+            "kind": "rejected",
+            "target": raw_target[:120],
+            "reply": "Direct file paths and shell commands are not allowed. Use an allowed app or folder name.",
+        }
+
+    if verb == "search_yt":
+        url = _build_search_url(raw_target, engine="youtube")
+        return {
+            "kind": "step",
+            "step": {
+                "action": "open_url",
+                "target": url,
+                "display": f"Search YouTube for \"{raw_target}\"",
+                "editable_query": raw_target,
+                "search_engine": "youtube",
+            },
+        }
+
+    if verb == "search":
+        yt_on = re.match(r"^(.+?)\s+on\s+youtube$", raw_target, flags=re.IGNORECASE)
+        if yt_on:
+            q = yt_on.group(1).strip()
+            url = _build_search_url(q, engine="youtube")
+            return {
+                "kind": "step",
+                "step": {
+                    "action": "open_url",
+                    "target": url,
+                    "display": f"Search YouTube for \"{q}\"",
+                    "editable_query": q,
+                    "search_engine": "youtube",
+                },
+            }
+        url = _build_search_url(raw_target, engine="google")
+        return {
+            "kind": "step",
+            "step": {
+                "action": "open_url",
+                "target": url,
+                "display": f"Search Google for \"{raw_target}\"",
+                "editable_query": raw_target,
+                "search_engine": "google",
+            },
+        }
+
+    # Explicit domain / URL in 'open'
+    if _DOMAIN_OR_URL_RE.match(raw_target.strip().rstrip(".,;!?")):
+        try:
+            clean_url = _validate_open_url(raw_target)
+        except ValueError as exc:
+            return {"kind": "rejected", "target": raw_target[:120], "reply": str(exc)}
+        return {
+            "kind": "step",
+            "step": {
+                "action": "open_url",
+                "target": clean_url,
+                "display": f"Open {clean_url}",
+                "editable_query": clean_url,
+                "search_engine": "url",
+            },
+        }
+
+    cleaned = _clean_phrase_key(raw_target)
+    if not cleaned:
+        return {"kind": "unmatched", "raw": raw}
+
+    low_raw = raw_target.lower()
+    if "folder" in low_raw or "directory" in low_raw:
+        fkey, fscore = _fuzzy_match_key(cleaned, ALLOWED_FOLDERS)
+        if fkey and fscore >= FUZZY_AUTO_THRESHOLD:
+            disp, fpath = ALLOWED_FOLDERS[fkey]
+            return {
+                "kind": "step",
+                "step": {
+                    "action": "open_folder",
+                    "target": fkey,
+                    "folder_path": str(fpath),
+                    "display": f"Open {disp} folder",
+                },
+            }
+        if fkey and fscore >= FUZZY_SUGGEST_THRESHOLD:
+            disp, _ = ALLOWED_FOLDERS[fkey]
+            return {
+                "kind": "did_you_mean",
+                "target": cleaned,
+                "suggestion_action": "open_folder",
+                "suggestion_target": fkey,
+                "suggestion_display": f"{disp} folder",
+                "reply": f"Did you mean {disp} folder?",
+            }
+        return {
+            "kind": "rejected",
+            "target": cleaned,
+            "reply": f"Folder '{cleaned}' is not in the allowed folders list yet.",
+        }
+
+    # Match allowlisted app with typo tolerance
+    app_alias, app_score = _fuzzy_match_key(cleaned, APP_ALIASES)
+    if app_alias and app_score >= FUZZY_AUTO_THRESHOLD:
+        canonical = APP_ALIASES[app_alias]
+        return {
+            "kind": "step",
+            "step": {
+                "action": "open_app",
+                "target": canonical,
+                "display": f"Open {APP_ALLOWLIST[canonical]['display']}",
+            },
+        }
+
+    # Match allowlisted safe website names (e.g., "open youtube", "open youtub", "open yt")
+    site_alias, site_score = _fuzzy_match_key(cleaned, _OPEN_SITE_ALIASES)
+    if site_alias and site_score >= FUZZY_AUTO_THRESHOLD:
+        site_key = _OPEN_SITE_ALIASES[site_alias]
+        disp, site_url = SITE_ALLOWLIST[site_key]
+        return {
+            "kind": "step",
+            "step": {
+                "action": "open_url",
+                "target": site_url,
+                "display": f"Open {disp} ({site_url})",
+                "editable_query": site_url,
+                "search_engine": "url",
+            },
+        }
+
+    # Match allowlisted folder (exact alias match, or fuzzy match on canonical folder names)
+    if cleaned in ALLOWED_FOLDERS:
+        disp, fpath = ALLOWED_FOLDERS[cleaned]
+        return {
+            "kind": "step",
+            "step": {
+                "action": "open_folder",
+                "target": cleaned,
+                "folder_path": str(fpath),
+                "display": f"Open {disp} folder",
+            },
+        }
+
+    canonical_folders = {k: ALLOWED_FOLDERS[k] for k in ("downloads", "desktop", "documents", "pictures", "videos", "music")}
+    folder_key, folder_score = _fuzzy_match_key(cleaned, canonical_folders)
+    if folder_key and folder_score >= FUZZY_AUTO_THRESHOLD:
+        disp, fpath = canonical_folders[folder_key]
+        return {
+            "kind": "step",
+            "step": {
+                "action": "open_folder",
+                "target": folder_key,
+                "folder_path": str(fpath),
+                "display": f"Open {disp} folder",
+            },
+        }
+
+    # Medium confidence typo -> ask user "Did you mean ...?" cleanly instead of guessing
+    if app_alias and app_score >= FUZZY_SUGGEST_THRESHOLD and abs(len(cleaned) - len(app_alias)) <= 3:
+        canonical = APP_ALIASES[app_alias]
+        disp = APP_ALLOWLIST[canonical]["display"]
+        return {
+            "kind": "did_you_mean",
+            "target": cleaned,
+            "suggestion_action": "open_app",
+            "suggestion_target": canonical,
+            "suggestion_display": disp,
+            "reply": f"Did you mean {disp}?",
+        }
+    if folder_key and folder_score >= FUZZY_SUGGEST_THRESHOLD and abs(len(cleaned) - len(folder_key)) <= 3:
+        disp, _ = canonical_folders[folder_key]
+        return {
+            "kind": "did_you_mean",
+            "target": cleaned,
+            "suggestion_action": "open_folder",
+            "suggestion_target": folder_key,
+            "suggestion_display": f"{disp} folder",
+            "reply": f"Did you mean {disp} folder?",
+        }
+
+    if len(cleaned.split()) <= 3:
+        return {
+            "kind": "unsupported_app",
+            "target": cleaned,
+            "reply": f"{raw_target.strip().title()} is not in the allowed app list yet. Would you like me to add it?",
+        }
+
+    return {"kind": "unmatched", "raw": raw}
+
+
+def record_action_log(action: str, target: str, result: str) -> Optional[Dict[str, Any]]:
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            "INSERT INTO action_logs (action, target, result) VALUES (?, ?, ?)",
+            (action, target[:200], result[:240]),
+        )
+        new_id = cursor.lastrowid
+        cursor.execute(
+            "DELETE FROM action_logs WHERE id NOT IN (SELECT id FROM action_logs ORDER BY id DESC LIMIT ?)",
+            (MAX_ACTION_LOG_ROWS,),
+        )
+        cursor.execute(
+            "SELECT id, action, target, result, created_at FROM action_logs WHERE id = ?",
+            (new_id,),
+        )
+        row = cursor.fetchone()
+    return dict(row) if row else None
+
+
+def list_action_logs(limit: int = 50) -> List[Dict[str, Any]]:
+    safe_limit = max(1, min(limit, MAX_ACTION_LOG_ROWS))
+    with get_db_cursor() as cursor:
+        cursor.execute(
+            "SELECT id, action, target, result, created_at FROM action_logs ORDER BY id DESC LIMIT ?",
+            (safe_limit,),
+        )
+        return [dict(r) for r in cursor.fetchall()]
+
+
+def _execute_validated_steps(steps: List[Dict[str, Any]]) -> Tuple[bool, List[str], List[Dict[str, Any]]]:
+    """
+    Execute validated Level 2 steps in order and log every step.
+    When an allowlisted browser ('chrome' / 'edge') and one or more open_url steps
+    appear in the same plan, open those URLs directly in that browser executable.
+    """
+    labels: List[str] = []
+    logs: List[Dict[str, Any]] = []
+
+    browser_step = next(
+        (s for s in steps if s["action"] == "open_app" and s["target"] in ("chrome", "edge")),
+        None,
+    )
+    paired_urls: List[str] = []
+    if browser_step is not None:
+        for s in steps:
+            if s["action"] == "open_url":
+                paired_urls.append(_validate_open_url(s["target"]))
+
+    for step in steps:
+        action = step["action"]
+        target = step["target"]
+
+        try:
+            if action == "open_app":
+                spec = APP_ALLOWLIST.get(target)
+                if not spec:
+                    raise ValueError(f"App '{target}' is not allowed.")
+                exe = resolve_allowlisted_app_executable(target)
+                if not exe:
+                    msg = f"Could not open {spec['display']}: application was not found on this PC."
+                    log = record_action_log(action, target, "failed: executable not found")
+                    if log:
+                        logs.append(log)
+                    return False, [msg], logs
+                if browser_step is not None and step is browser_step and paired_urls:
+                    _launch_process_safely([exe, *paired_urls])
+                else:
+                    _launch_process_safely([exe])
+                log = record_action_log(action, target, "success")
+                if log:
+                    logs.append(log)
+                labels.append(spec["display"])
+
+            elif action == "open_folder":
+                entry = ALLOWED_FOLDERS.get(target)
+                if not entry:
+                    raise ValueError(f"Folder '{target}' is not allowed.")
+                disp, fpath = entry
+                if not fpath.exists() or not fpath.is_dir():
+                    msg = f"Could not open {disp} folder: folder does not exist."
+                    log = record_action_log(action, target, "failed: folder missing")
+                    if log:
+                        logs.append(log)
+                    return False, [msg], logs
+                explorer_exe = resolve_allowlisted_app_executable("file explorer") or "explorer.exe"
+                _launch_process_safely([explorer_exe, str(fpath)])
+                log = record_action_log(action, target, "success")
+                if log:
+                    logs.append(log)
+                labels.append(f"{disp} folder")
+
+            elif action == "open_url":
+                clean_url = _validate_open_url(target)
+                # If browser_step already launched Chrome/Edge with this URL, avoid duplicate Edge/default-browser spawn
+                if browser_step is None:
+                    _open_url_safely(clean_url)
+                log = record_action_log(action, clean_url, "success")
+                if log:
+                    logs.append(log)
+                labels.append(clean_url)
+        except Exception as exc:
+            msg = f"Could not complete {target}: {exc}"
+            log = record_action_log(action, target, f"failed: {exc}")
+            if log:
+                logs.append(log)
+            return False, [msg], logs
+
+    return True, labels, logs
+
+
+def _format_opened_summary(labels: List[str]) -> str:
+    if not labels:
+        return "Done."
+    if len(labels) == 1:
+        return f"Opened {labels[0]}."
+    if len(labels) == 2:
+        return f"Opened {labels[0]} and {labels[1]}."
+    return f"Opened {', '.join(labels[:-1])}, and {labels[-1]}."
+
+
+def _store_pending_plan(steps: List[Dict[str, Any]]) -> str:
+    plan_id = f"plan_{uuid.uuid4().hex[:10]}"
+    if len(_PENDING_PLANS) >= 50:
+        oldest_key = next(iter(_PENDING_PLANS))
+        _PENDING_PLANS.pop(oldest_key, None)
+    _PENDING_PLANS[plan_id] = {"steps": steps}
+    return plan_id
+
+
+def _looks_like_unclear_command(message: str) -> bool:
+    raw = " ".join((message or "").strip().split())
+    low = raw.lower()
+    if not raw or raw.endswith("?") or low.startswith(_QUESTION_STARTS):
+        return False
+    if len(raw.split()) > 12:
+        return False
+    return any(low.startswith(h) for h in _AMBIGUOUS_HINTS)
+
+
+def _validate_stage_b_json(raw_text: str, original_message: str) -> Optional[List[Dict[str, Any]]]:
+    """Parse and strictly validate optional Stage B JSON against code allowlists."""
+    text = (raw_text or "").strip()
+    start = text.find("{")
+    end = text.rfind("}")
+    if start == -1 or end <= start:
+        return None
+    try:
+        parsed = json.loads(text[start : end + 1])
+    except Exception:
+        return None
+    if not isinstance(parsed, dict):
+        return None
+    if parsed.get("action") == "chat":
+        return []
+
+    try:
+        model = StageBProposal(**parsed)
+    except Exception:
+        return None
+
+    if not model.steps:
+        return None
+
+    validated: List[Dict[str, Any]] = []
+    orig_low = original_message.lower()
+    for step in model.steps[:4]:
+        t = step.target.strip()
+        if step.action == "open_app":
+            canonical = APP_ALIASES.get(t.lower())
+            if not canonical:
+                return None
+            validated.append({
+                "action": "open_app",
+                "target": canonical,
+                "display": f"Open {APP_ALLOWLIST[canonical]['display']}",
+            })
+        elif step.action == "open_folder":
+            fkey = t.lower()
+            if fkey not in ALLOWED_FOLDERS:
+                return None
+            disp, fpath = ALLOWED_FOLDERS[fkey]
+            validated.append({
+                "action": "open_folder",
+                "target": fkey,
+                "folder_path": str(fpath),
+                "display": f"Open {disp} folder",
+            })
+        elif step.action == "open_url":
+            try:
+                clean_url = _validate_open_url(t)
+            except ValueError:
+                return None
+            host = urlparse(clean_url).hostname or ""
+            # Ensure domain or query keyword came from user's message (prompt-injection / hallucination check)
+            base_host = host.split(".")[0]
+            if host not in orig_low and base_host not in orig_low:
+                return None
+            validated.append({
+                "action": "open_url",
+                "target": clean_url,
+                "display": f"Open {clean_url}",
+                "editable_query": clean_url,
+                "search_engine": "url",
+            })
+    return validated
+
+
+async def _propose_stage_b_steps(message: str) -> Optional[List[Dict[str, Any]]]:
+    """Optional Stage B classifier for unclear imperative phrasing only; fails closed to chat."""
+    factory = AIProviderFactory.get_instance()
+    if factory.coordinator.is_locked:
+        return None
+    provider = await factory.get_active_provider()
+    if getattr(provider, "provider_id", "mock") == "mock":
+        return None
+
+    prompt = (
+        "Classify the user message strictly as JSON with NO markdown or extra text.\n"
+        'Schema: {"steps":[{"action":"open_app|open_folder|open_url","target":"..."}]} OR {"action":"chat"}.\n'
+        f"Allowed open_app targets: {', '.join(sorted(APP_ALLOWLIST.keys()))}.\n"
+        "Allowed open_folder targets: downloads, desktop, documents, pictures, videos, music.\n"
+        f"Message: {message}"
+    )
+    try:
+        res = await provider.generate_response(
+            messages=[{"role": "user", "content": prompt}],
+            temperature=0.0,
+            max_tokens=64,
+        )
+    except Exception:
+        return None
+    return _validate_stage_b_json(res.get("reply", ""), message)
+
+
+async def route_level2_message(message: str, input_source: str = "unknown") -> Dict[str, Any]:
+    """
+    Main Level 2 router executed BEFORE chat streaming.
+    Handles typos, Hinglish, multi-step plans, single-card web permissions, and Level 3+ one-line blocks.
+    """
+    if input_source != "user_typed":
+        return {"handled": False, "mode": "chat", "reason": "non_user_typed_input"}
+
+    raw = " ".join((message or "").strip().split())
+    if not raw:
+        return {"handled": False, "mode": "chat"}
+
+    # Strip polite conversational wrappers ("can you open...", "hey nexus please...")
+    raw_cmd = _POLITE_PREFIX_RE.sub("", raw).strip() or raw
+    low = raw_cmd.lower()
+    if raw_cmd.endswith("?") or low.startswith(_QUESTION_STARTS):
+        return {"handled": False, "mode": "chat"}
+
+    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(raw_cmd) if c and c.strip()]
+    resolved_clauses = [_resolve_single_clause(c) for c in clauses]
+
+    # Single-clause rejections / unsupported app / typo confirmation
+    for item in resolved_clauses:
+        if item["kind"] == "rejected":
+            log = record_action_log("rejected", item["target"], item["reply"])
+            return {
+                "handled": True,
+                "executed": False,
+                "mode": "rejected",
+                "action": "rejected",
+                "target": item["target"],
+                "reply": item["reply"],
+                "log": log,
+            }
+
+    # If ANY clause asks for Level 3+ (typing, clicking, deleting, sending email): NEVER fall back to chat!
+    blocked_items = [c for c in resolved_clauses if c["kind"] == "level3_blocked"]
+    if blocked_items:
+        cap = blocked_items[0]["capability"]
+        remainder = blocked_items[0]["remainder"]
+        valid_steps = [c["step"] for c in resolved_clauses if c["kind"] == "step"]
+        has_browser = any(s["action"] == "open_app" and s["target"] in ("chrome", "edge") for s in valid_steps)
+
+        if cap == "typing" and remainder and (has_browser or len(resolved_clauses) == 1):
+            safe_steps = list(valid_steps)
+            if not safe_steps:
+                safe_steps.append({"action": "open_app", "target": "chrome", "display": "Open Chrome"})
+
+            # If what the user wanted to type is a known safe site (e.g., "youtub" -> YouTube),
+            # open that HTTPS URL directly in the browser instead of a generic search.
+            rem_cleaned = _clean_phrase_key(remainder)
+            site_key, site_score = _fuzzy_match_key(rem_cleaned, SITE_ALLOWLIST)
+            if site_key and site_score >= FUZZY_AUTO_THRESHOLD:
+                disp, site_url = SITE_ALLOWLIST[site_key]
+                safe_steps.append({
+                    "action": "open_url",
+                    "target": site_url,
+                    "display": f"Open {disp} ({site_url})",
+                    "editable_query": site_url,
+                    "search_engine": "url",
+                })
+                msg = f"I can't do {cap} yet. Click Approve below to open Chrome straight to {disp}."
+            else:
+                safe_steps.append({
+                    "action": "open_url",
+                    "target": _build_search_url(remainder, engine="google"),
+                    "display": f"Search Google for \"{remainder}\"",
+                    "editable_query": remainder,
+                    "search_engine": "google",
+                })
+                msg = f"I can't do {cap} yet. Safe alternative ready below: search for \"{remainder}\" directly."
+
+            plan_id = _store_pending_plan(safe_steps)
+            log = record_action_log("rejected", f"{cap}: {remainder}", msg)
+            return {
+                "handled": True,
+                "executed": False,
+                "mode": "plan_pending",
+                "plan_id": plan_id,
+                "steps": safe_steps,
+                "reply": msg,
+                "log": log,
+            }
+
+        msg = f"I can't do {cap} yet. Use an allowed open command (Chrome, Edge, VS Code, Notepad, Downloads, or an HTTPS site)."
+        log = record_action_log("rejected", blocked_items[0]["raw"][:120], msg)
+        return {
+            "handled": True,
+            "executed": False,
+            "mode": "blocked_level3",
+            "reply": msg,
+            "log": log,
+        }
+
+    # Unknown app / typo suggestion (single or compound)
+    for item in resolved_clauses:
+        if item["kind"] == "did_you_mean":
+            log = record_action_log("rejected", item["target"], item["reply"])
+            return {
+                "handled": True,
+                "executed": False,
+                "mode": "needs_confirmation",
+                "reply": item["reply"],
+                "suggestion": {
+                    "action": item["suggestion_action"],
+                    "target": item["suggestion_target"],
+                    "display": item["suggestion_display"],
+                },
+                "log": log,
+            }
+        if item["kind"] == "unsupported_app":
+            log = record_action_log("rejected", item["target"], item["reply"])
+            return {
+                "handled": True,
+                "executed": False,
+                "mode": "unsupported_app",
+                "target": item["target"],
+                "reply": item["reply"],
+                "log": log,
+            }
+
+    steps = [c["step"] for c in resolved_clauses if c["kind"] == "step"]
+    unmatched = [c for c in resolved_clauses if c["kind"] == "unmatched"]
+
+    # If ALL clauses matched valid Level 2 steps cleanly:
+    if steps and not unmatched:
+        has_web = any(s["action"] == "open_url" for s in steps)
+        if has_web:
+            plan_id = _store_pending_plan(steps)
+            step_summary = " → ".join(s["display"] for s in steps)
+            return {
+                "handled": True,
+                "executed": False,
+                "mode": "plan_pending",
+                "plan_id": plan_id,
+                "steps": steps,
+                "reply": f"Ready to run: {step_summary}. Approve below to open.",
+            }
+
+        ok, labels, logs = _execute_validated_steps(steps)
+        return {
+            "handled": True,
+            "executed": ok,
+            "mode": "executed" if ok else "failed",
+            "action": steps[0]["action"],
+            "target": steps[0]["target"],
+            "reply": _format_opened_summary(labels) if ok else labels[0],
+            "log": logs[-1] if logs else None,
+            "logs": logs,
+        }
+
+    # Unmatched: try bounded Stage B JSON classifier ONLY for unclear command-like phrases
+    if _looks_like_unclear_command(raw):
+        stage_b_steps = await _propose_stage_b_steps(raw)
+        if stage_b_steps:
+            has_web = any(s["action"] == "open_url" for s in stage_b_steps)
+            if has_web:
+                plan_id = _store_pending_plan(stage_b_steps)
+                return {
+                    "handled": True,
+                    "executed": False,
+                    "mode": "plan_pending",
+                    "plan_id": plan_id,
+                    "steps": stage_b_steps,
+                    "reply": "Ready to run: " + " → ".join(s["display"] for s in stage_b_steps) + ".",
+                }
+            ok, labels, logs = _execute_validated_steps(stage_b_steps)
+            return {
+                "handled": True,
+                "executed": ok,
+                "mode": "executed" if ok else "failed",
+                "reply": _format_opened_summary(labels) if ok else labels[0],
+                "logs": logs,
+            }
+
+    return {"handled": False, "mode": "chat"}
+
+
+def execute_pending_plan(
+    plan_id: str,
+    approved: bool,
+    edited_query: Optional[str] = None,
+) -> Dict[str, Any]:
+    """Execute or deny a staged multi-step web plan cleanly with server-side re-validation."""
+    plan = _PENDING_PLANS.pop(plan_id, None)
+    if not plan:
+        raise KeyError("Plan not found or already executed.")
+
+    if not approved:
+        record_action_log("open_url", plan_id, "denied by user")
+        return {"handled": True, "executed": False, "mode": "denied", "reply": "Cancelled."}
+
+    steps = [dict(s) for s in plan["steps"]]
+    if edited_query is not None and edited_query.strip():
+        clean_edit = edited_query.strip()
+        for step in steps:
+            if step["action"] == "open_url":
+                engine = step.get("search_engine", "google")
+                if engine == "url" or _DOMAIN_OR_URL_RE.match(clean_edit):
+                    step["target"] = _validate_open_url(clean_edit)
+                else:
+                    step["target"] = _build_search_url(clean_edit, engine=engine)
+
+    ok, labels, logs = _execute_validated_steps(steps)
+    return {
+        "handled": True,
+        "executed": ok,
+        "mode": "executed" if ok else "failed",
+        "reply": _format_opened_summary(labels) if ok else labels[0],
+        "logs": logs,
+    }
+
+
+def execute_confirmed_suggestion(action: str, target: str) -> Dict[str, Any]:
+    """Execute a 'Did you mean ...?' suggestion explicitly confirmed by user click."""
+    if action == "open_app" and target in APP_ALLOWLIST:
+        step = {"action": "open_app", "target": target}
+    elif action == "open_folder" and target in ALLOWED_FOLDERS:
+        step = {"action": "open_folder", "target": target}
+    else:
+        raise ValueError("Suggested target is not allowlisted.")
+
+    ok, labels, logs = _execute_validated_steps([step])
+    return {
+        "handled": True,
+        "executed": ok,
+        "mode": "executed" if ok else "failed",
+        "reply": _format_opened_summary(labels) if ok else labels[0],
+        "log": logs[-1] if logs else None,
+    }

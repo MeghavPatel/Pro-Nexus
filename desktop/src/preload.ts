@@ -34,6 +34,7 @@ export interface NexusIPCBridge {
     onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
     setExpanded: (expanded: boolean) => void;
+    close: () => void;
     reportBackgroundTask: (task: BackgroundTaskPayload) => void;
   };
 }
@@ -65,6 +66,9 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     },
     setExpanded: (expanded: boolean) => {
       ipcRenderer.send('companion:resize', Boolean(expanded));
+    },
+    close: () => {
+      ipcRenderer.send('companion:close');
     },
     reportBackgroundTask: (task: BackgroundTaskPayload) => {
       ipcRenderer.send('companion:background-task', task);

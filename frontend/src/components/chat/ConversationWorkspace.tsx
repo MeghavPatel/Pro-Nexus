@@ -3,20 +3,26 @@ import {
   AlertTriangle,
   ArrowUp,
   Check,
+  CheckCircle2,
   Clipboard,
   Copy,
+  Edit3,
   FileText,
   Paperclip,
+  Play,
   ShieldAlert,
   Sparkles,
   Square,
   User,
-  X
+  X,
+  Zap
 } from 'lucide-react';
 import { api } from '../../services/api';
 import {
   AIModelCatalogItem,
   AIProviderStatus,
+  Level2PlanStep,
+  Level2Suggestion,
   Project
 } from '../../types';
 
@@ -30,6 +36,17 @@ interface Message {
   isMock?: boolean;
   tps?: number;
   wasCancelled?: boolean;
+  planCard?: {
+    planId: string;
+    steps: Level2PlanStep[];
+    status: 'pending' | 'executed' | 'denied' | 'failed';
+    editableQuery: string;
+    isEditing: boolean;
+  };
+  suggestionCard?: {
+    suggestion: Level2Suggestion;
+    status: 'pending' | 'executed' | 'dismissed';
+  };
 }
 
 interface ConversationWorkspaceProps {
@@ -151,10 +168,13 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   const helperMenuRef = useRef<HTMLDivElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const isSendingRef = useRef(false);
+  // Guardrail: attached files, clipboard text, or external prompts never trigger Level 2 actions
+  const nonActionDraftRef = useRef(false);
 
-  // Accept prompt handoffs from Read-Only Folder Helper
+  // Accept prompt handoffs from Read-Only Folder Helper (never treated as typed action command)
   useEffect(() => {
     if (externalPrompt && externalPrompt.trim()) {
+      nonActionDraftRef.current = true;
       setInput(externalPrompt);
       onClearExternalPrompt?.();
     }
@@ -239,10 +259,79 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     } catch (_) {}
   };
 
+  const handlePlanDecision = async (msgId: string, approved: boolean) => {
+    const targetMsg = messages.find((m) => m.id === msgId);
+    const card = targetMsg?.planCard;
+    if (!card || card.status !== 'pending') return;
+
+    try {
+      const res = await api.actions.executePlan(
+        card.planId,
+        approved,
+        approved ? card.editableQuery : undefined
+      );
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId && m.planCard
+            ? {
+                ...m,
+                content: res.reply || (approved ? 'Done.' : 'Cancelled.'),
+                planCard: {
+                  ...m.planCard,
+                  status: !approved ? 'denied' : res.executed ? 'executed' : 'failed',
+                  isEditing: false,
+                },
+              }
+            : m
+        )
+      );
+    } catch (err: any) {
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId && m.planCard
+            ? {
+                ...m,
+                content: err.message || 'Could not execute plan.',
+                planCard: { ...m.planCard, status: 'failed', isEditing: false },
+              }
+            : m
+        )
+      );
+    }
+  };
+
+  const handleConfirmSuggestion = async (msgId: string) => {
+    const targetMsg = messages.find((m) => m.id === msgId);
+    const sc = targetMsg?.suggestionCard;
+    if (!sc || sc.status !== 'pending') return;
+
+    try {
+      const res = await api.actions.confirmSuggestion(sc.suggestion.action, sc.suggestion.target);
+      setMessages((prev) =>
+        prev.map((m) =>
+          m.id === msgId && m.suggestionCard
+            ? {
+                ...m,
+                content: res.reply || 'Done.',
+                suggestionCard: { ...m.suggestionCard, status: 'executed' },
+              }
+            : m
+        )
+      );
+    } catch (err: any) {
+      setMessages((prev) =>
+        prev.map((m) => (m.id === msgId ? { ...m, content: err.message || 'Action failed.' } : m))
+      );
+    }
+  };
+
   const handleSend = async (overridePrompt?: string) => {
     const promptText = (overridePrompt ?? input).trim();
     if (!promptText || isBusy) return;
     onDismissSwitchError();
+
+    const isDirectUserTyped = overridePrompt === undefined && !nonActionDraftRef.current;
+    nonActionDraftRef.current = false;
 
     const isConfirmed = Boolean(confirmedRestrictedModels[selectedModel]);
     const userMsg: Message = {
@@ -285,6 +374,60 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         model_name: selectedModel,
       });
       onConversationUpdated();
+    } catch (_) {}
+
+    // Level 2 Action Layer BEFORE chat LLM (strictly only on direct UI-typed messages)
+    try {
+      const routeRes = await api.actions.route(
+        promptText,
+        isDirectUserTyped ? 'user_typed' : 'attached_context'
+      );
+      if (routeRes.handled) {
+        const replyText = routeRes.reply || 'Done.';
+        const webStep = routeRes.steps?.find((s) => s.action === 'open_url');
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  content: replyText,
+                  model: 'level2-actions',
+                  provider: 'actions',
+                  isMock: false,
+                  planCard:
+                    routeRes.mode === 'plan_pending' && routeRes.plan_id && routeRes.steps
+                      ? {
+                          planId: routeRes.plan_id,
+                          steps: routeRes.steps,
+                          status: 'pending',
+                          editableQuery: webStep?.editable_query || webStep?.target || '',
+                          isEditing: false,
+                        }
+                      : undefined,
+                  suggestionCard:
+                    routeRes.mode === 'needs_confirmation' && routeRes.suggestion
+                      ? { suggestion: routeRes.suggestion, status: 'pending' }
+                      : undefined,
+                }
+              : m
+          )
+        );
+        if (convId) {
+          try {
+            await api.conversations.appendMessage(convId, {
+              role: 'assistant',
+              content: replyText,
+              model_name: 'level2-actions',
+              provider: 'actions',
+            });
+            onConversationUpdated();
+          } catch (_) {}
+        }
+        isSendingRef.current = false;
+        setIsGenerating(false);
+        onBusyChange(false);
+        return;
+      }
     } catch (_) {}
 
     const controller = new AbortController();
@@ -434,6 +577,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       setInput('Clipboard is empty.');
       return;
     }
+    nonActionDraftRef.current = true;
     setInput(`Please summarize and explain this copied text:\n\n${text.trim().slice(0, 6000)}`);
   };
 
@@ -447,6 +591,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         return;
       }
       if (picked.content !== undefined) {
+        nonActionDraftRef.current = true;
         setInput(
           `Please summarize and explain the file "${picked.name}":\n\n\`\`\`\n${picked.content.slice(0, 12000)}\n\`\`\``
         );
@@ -461,6 +606,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     e.target.value = '';
     if (!file) return;
     const text = await file.text();
+    nonActionDraftRef.current = true;
     setInput(`Please summarize and explain the file "${file.name}":\n\n\`\`\`\n${text.slice(0, 12000)}\n\`\`\``);
   };
 
@@ -614,6 +760,128 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                         )}
                       </div>
 
+                      {m.planCard && (
+                        <div className="mt-2.5 rounded-xl border border-white/[0.1] bg-[#131722] p-3.5 space-y-2.5">
+                          <div className="flex items-center justify-between gap-2 text-xs">
+                            <span className="flex items-center gap-1.5 font-semibold text-slate-100">
+                              <Zap className="w-3.5 h-3.5 text-cyan-300" />
+                              Action Plan
+                            </span>
+                            <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-white/[0.06] text-slate-300">
+                              {m.planCard.status}
+                            </span>
+                          </div>
+
+                          <div className="space-y-1 text-xs text-slate-300">
+                            {m.planCard.steps.map((st, idx) => (
+                              <div key={idx} className="flex items-center gap-2">
+                                <span className="text-[10px] font-mono text-slate-500">{idx + 1}.</span>
+                                <span>{st.display}</span>
+                              </div>
+                            ))}
+                          </div>
+
+                          {m.planCard.isEditing && m.planCard.status === 'pending' && (
+                            <input
+                              type="text"
+                              value={m.planCard.editableQuery}
+                              onChange={(e) => {
+                                const val = e.target.value;
+                                setMessages((prev) =>
+                                  prev.map((row) =>
+                                    row.id === m.id && row.planCard
+                                      ? { ...row, planCard: { ...row.planCard, editableQuery: val } }
+                                      : row
+                                  )
+                                );
+                              }}
+                              placeholder="Edit search query or HTTPS URL..."
+                              className="w-full h-8 px-2.5 rounded-lg bg-[#0B0D12] border border-white/15 text-xs text-slate-100 focus:outline-none"
+                            />
+                          )}
+
+                          {m.planCard.status === 'pending' && (
+                            <div className="flex items-center gap-2 flex-wrap pt-0.5">
+                              <button
+                                type="button"
+                                onClick={() => void handlePlanDecision(m.id, true)}
+                                className="flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold"
+                              >
+                                <Play className="w-3 h-3" />
+                                <span>Approve</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setMessages((prev) =>
+                                    prev.map((row) =>
+                                      row.id === m.id && row.planCard
+                                        ? {
+                                            ...row,
+                                            planCard: {
+                                              ...row.planCard,
+                                              isEditing: !row.planCard.isEditing,
+                                            },
+                                          }
+                                        : row
+                                    )
+                                  )
+                                }
+                                className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-white/10 text-xs text-slate-300 hover:bg-white/[0.06]"
+                              >
+                                <Edit3 className="w-3 h-3" />
+                                <span>{m.planCard.isEditing ? 'Done Edit' : 'Edit'}</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handlePlanDecision(m.id, false)}
+                                className="px-2.5 py-1 rounded-lg border border-white/10 text-xs text-slate-400 hover:text-white hover:bg-white/[0.06]"
+                              >
+                                Deny
+                              </button>
+                            </div>
+                          )}
+
+                          {m.planCard.status === 'executed' && (
+                            <div className="flex items-center gap-1.5 text-[11px] text-emerald-300">
+                              <CheckCircle2 className="w-3.5 h-3.5" />
+                              <span>Executed & logged</span>
+                            </div>
+                          )}
+                        </div>
+                      )}
+
+                      {m.suggestionCard && m.suggestionCard.status === 'pending' && (
+                        <div className="mt-2 flex items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => void handleConfirmSuggestion(m.id)}
+                            className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold"
+                          >
+                            <Play className="w-3 h-3" />
+                            <span>Yes, open {m.suggestionCard.suggestion.display}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              setMessages((prev) =>
+                                prev.map((row) =>
+                                  row.id === m.id && row.suggestionCard
+                                    ? {
+                                        ...row,
+                                        suggestionCard: { ...row.suggestionCard, status: 'dismissed' },
+                                      }
+                                    : row
+                                )
+                              )
+                            }
+                            className="px-2.5 py-1 rounded-lg border border-white/10 text-xs text-slate-400 hover:text-white"
+                          >
+                            No
+                          </button>
+                        </div>
+                      )}
+
                       {m.content && (
                         <div className="flex items-center gap-3 pt-1 text-[10.5px] text-slate-500">
                           <span className="font-mono">
@@ -721,7 +989,10 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
           <textarea
             rows={1}
             value={input}
-            onChange={(e) => setInput(e.target.value)}
+            onChange={(e) => {
+              if (!e.target.value) nonActionDraftRef.current = false;
+              setInput(e.target.value);
+            }}
             onKeyDown={handleKeyDown}
             disabled={isBusy}
             placeholder={
