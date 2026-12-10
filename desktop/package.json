@@ -5,6 +5,7 @@
   "main": "dist/main.js",
   "scripts": {
     "build": "tsc",
+    "test": "tsc && node --test tests/*.test.mjs",
     "launch": "electron .",
     "start": "tsc && electron ."
   },

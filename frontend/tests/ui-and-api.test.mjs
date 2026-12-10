@@ -1,0 +1,104 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createRequire } from 'node:module';
+
+const require = createRequire(import.meta.url);
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const frontendRoot = path.resolve(__dirname, '..');
+
+const esbuild = require(require.resolve('esbuild', { paths: [frontendRoot] }));
+const React = require(require.resolve('react', { paths: [frontendRoot] }));
+const ReactDOMServer = require(require.resolve('react-dom/server', { paths: [frontendRoot] }));
+
+async function importTsxModule(relativeSrcPath) {
+  const entry = path.join(frontendRoot, relativeSrcPath);
+  const outFile = path.join(
+    __dirname,
+    `.tmp-${path.basename(relativeSrcPath, path.extname(relativeSrcPath))}-${Date.now()}-${Math.random().toString(16).slice(2)}.mjs`
+  );
+  await esbuild.build({
+    entryPoints: [entry],
+    bundle: true,
+    platform: 'node',
+    format: 'esm',
+    jsx: 'automatic',
+    outfile: outFile,
+    external: ['react', 'react-dom', 'react-dom/server', 'lucide-react', 'react/jsx-runtime'],
+  });
+  try {
+    return await import(pathToFileURL(outFile).href);
+  } finally {
+    fs.rmSync(outFile, { force: true });
+  }
+}
+
+test('GrokBlob renders idle, listening, and processing SVG states cleanly', async () => {
+  const { GrokBlob } = await importTsxModule('src/components/companion/GrokBlob.tsx');
+
+  const idleHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(GrokBlob, { state: 'idle', size: 'sm' }));
+  assert.ok(idleHtml.includes('<svg'), 'Idle GrokBlob must render SVG orb');
+  assert.equal(idleHtml.includes('animate-grok-swirl'), false, 'Idle orb must not swirl unnecessarily');
+
+  const listeningHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(GrokBlob, { state: 'listening', size: 'md' })
+  );
+  assert.ok(listeningHtml.includes('animate-grok-swirl'), 'Listening orb should activate cosmic swirl');
+
+  const processingHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(GrokBlob, { state: 'processing', size: 'lg' })
+  );
+  assert.ok(processingHtml.includes('width="52"'), 'Large GrokBlob must render 52px container');
+});
+
+test('DynamicIsland renders standby pill and ActionLogView renders audit header', async () => {
+  globalThis.window = {
+    location: { hash: '' },
+    nexusAPI: { companion: { onStateChange: () => () => {} } },
+  };
+  const { DynamicIsland } = await importTsxModule('src/components/companion/DynamicIsland.tsx');
+  const { ActionLogView } = await importTsxModule('src/components/actions/ActionLogView.tsx');
+
+  const islandHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(DynamicIsland, {}));
+  assert.ok(islandHtml.includes('NEXUS Background'), 'Collapsed DynamicIsland should display default status');
+  assert.ok(islandHtml.includes('Click to expand'), 'Collapsed pill should advertise click/double-click action');
+
+  const actionHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(ActionLogView, {}));
+  assert.ok(actionHtml.includes('Level 2 Action Log &amp; Allowlist'), 'ActionLogView should display header');
+  assert.ok(actionHtml.includes('Prompt-Injection Guarded'), 'ActionLogView should display safety guarantee');
+});
+
+test('api.ts attaches X-NEXUS-Token and enforces user_typed / shutdown headers', async () => {
+  const calls = [];
+  globalThis.window = {
+    nexusAPI: {
+      system: {
+        getSessionToken: async () => 'test-secret-token-123',
+      },
+    },
+  };
+  globalThis.fetch = async (url, init) => {
+    calls.push({ url, init });
+    return {
+      ok: true,
+      json: async () => ({ handled: true, mode: 'executed', reply: 'Opened Chrome.' }),
+    };
+  };
+
+  const { api } = await importTsxModule('src/services/api.ts');
+
+  const routed = await api.actions.route('open chrome', 'user_typed');
+  assert.equal(routed.reply, 'Opened Chrome.');
+  assert.equal(calls.length, 1);
+  assert.equal(calls[0].url, 'http://127.0.0.1:8765/api/actions/route');
+  assert.equal(calls[0].init.headers.get('X-NEXUS-Token'), 'test-secret-token-123');
+  assert.deepEqual(JSON.parse(calls[0].init.body), { message: 'open chrome', input_source: 'user_typed' });
+
+  await api.system.shutdown();
+  assert.equal(calls[1].url, 'http://127.0.0.1:8765/api/system/shutdown');
+  assert.equal(calls[1].init.headers.get('X-NEXUS-Token'), 'test-secret-token-123');
+  assert.equal(calls[1].init.headers.get('X-NEXUS-Confirm'), 'shutdown');
+});

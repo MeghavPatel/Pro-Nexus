@@ -1,84 +1,64 @@
 # NEXUS Feature Roadmap & Implementation Status
 
-This document provides a strict, honest status classification of all features and architectural components within NEXUS.
+This document reflects the verified status of **NEXUS** as of commit `20275c6` and locks the **Phase 0 → Phase 5** completion roadmap.
 
 ---
 
 ## Status Classification Legend
 
-- **IMPLEMENTED & VERIFIED**: Fully written, integrated into the UI/Electron/FastAPI runtime, and verified with live execution or tests.
-- **IMPLEMENTED (TESTS ONLY)**: Backend or unit logic written and tested via automated test suites, pending UI wiring.
-- **PARTIALLY IMPLEMENTED**: Basic foundations laid, partial workflows functional, pending remaining phases.
-- **PLANNED**: Architecturally specified and scheduled for future milestones; no code exists yet.
-- **DEPRECATED / OUT OF SCOPE**: Explicitly rejected or deferred to safeguard hardware stability.
+- **IMPLEMENTED & VERIFIED**: Built, integrated, and passing automated tests / production builds.
+- **IN PROGRESS**: Actively executing now.
+- **EXPERIMENTAL / UNBENCHMARKED**: Candidate technology requiring local benchmarks on `i3-1215U` / `16 GB` RAM before adoption.
+- **PLANNED**: Specified for an upcoming phase; no production implementation yet.
+- **REJECTED / OUT OF SCOPE**: Excluded to protect consumer laptop responsiveness and safety.
 
 ---
 
-## 1. Core Architecture & Runtime Lifecycle
+## 1. Completed Core Platform (Verified Baseline)
 
-| Feature | Status | Notes / Location |
+| Feature | Status | Location |
 | :--- | :--- | :--- |
-| **Electron + Vite + React Frontend Shell** | **IMPLEMENTED & VERIFIED** | `desktop/src/main.ts`, `frontend/src/` |
-| **FastAPI Local Backend** | **IMPLEMENTED & VERIFIED** | `backend/app/main.py` on `127.0.0.1:8000` |
-| **Floating Companion Widget** | **IMPLEMENTED & VERIFIED** | Transparent overlay window toggled via tray or hotkeys |
-| **Dual Window Lifecycle & Safe Close (H-1)** | **IMPLEMENTED & VERIFIED** | Closing main window hides to companion if companion enabled |
-| **Clean Process Termination (Issue A)** | **IMPLEMENTED & VERIFIED** | `process_mgr.py` tracks child PIDs; never kills external Ollama |
-| **Auto-Start with Windows** | **DEPRECATED / OUT OF SCOPE** | Disabled by design to preserve user boot time & memory |
+| **Obsidian Desktop Shell + Grok Dynamic Island (`Alt+Space`)** | **IMPLEMENTED & VERIFIED** | `desktop/src/main.ts`, `frontend/src/components/companion/` |
+| **FastAPI Loopback Server (`127.0.0.1:8765`) + `X-NEXUS-Token` Auth** | **IMPLEMENTED & VERIFIED** | `backend/app/main.py`, `backend/app/core/security.py` |
+| **Win32 Admission Floor (`CPU <= 80%`, `Free RAM >= 2.0 GB`)** | **IMPLEMENTED & VERIFIED** | `backend/app/services/resource_mgr.py` |
+| **Multi-Model Router (`Gemma 3:1B`, `Qwen 2.5 Coder 1.5B`, Restricted `Phi-4-mini`)** | **IMPLEMENTED & VERIFIED** | `backend/app/services/ai/` (`Ollama`, `llama-server`, `Mock`) |
+| **SQLite WAL + `PRAGMA user_version = 7` Migrations + Backups** | **IMPLEMENTED & VERIFIED** | `backend/app/db/migrator.py`, `backend/app/db/migrations/` |
+| **FTS5 Chat History + Visible Memory Store + Secret Scrubber** | **IMPLEMENTED & VERIFIED** | `backend/app/api/conversations.py`, `memory.py`, `scrubber.py` |
+| **Notes / Todos / Due Reminders + Permissioned Research** | **IMPLEMENTED & VERIFIED** | `backend/app/api/notes.py`, `research.py` |
+| **Level 2 Safe Action Layer (Fuzzy, Hinglish, Single-Card Plans, Logs)** | **IMPLEMENTED & VERIFIED** | `backend/app/services/actions.py`, `ActionLogView.tsx` |
+| **Auto-Start on Windows Boot / Uncapped Concurrency / AirLLM** | **REJECTED / OUT OF SCOPE** | Preserves boot/RAM headroom & interactive latency |
 
 ---
 
-## 2. Resource Management & Hardware Protection
+## 2. Consolidated Phase 0 → Phase 5 Roadmap
 
-| Feature | Status | Notes / Location |
-| :--- | :--- | :--- |
-| **Win32 CPU & RAM Telemetry** | **IMPLEMENTED & VERIFIED** | Real-time polling via Win32 `ctypes` + 1.0 s CPU cache in `resource_mgr.py` |
-| **Admission Control Safety Boundary** | **IMPLEMENTED & VERIFIED** | Hard minimum $\ge 2.0\text{ GB}$ RAM, max $\le 80\%$ CPU |
-| **Task Admission Gate (`admit_task`)** | **IMPLEMENTED & VERIFIED** | Evaluates current load vs requirements before admitting tasks |
-| **Persistent Limits in SQLite (M-1)** | **IMPLEMENTED & VERIFIED** | Persists to DB; rejects thresholds that weaken safety |
-| **Antigravity IDE Detection & Priority** | **IMPLEMENTED & VERIFIED** | Detects active dev processes; backs off NEXUS workload |
-| **Dynamic CPU Throttling / Schedulers** | **PLANNED** | Scheduled for Phase 3 (Process priority pinning) |
+### Phase 0 — Engineering Foundation *(Current)*
+- [x] Pinned `backend/requirements.txt` matching verified runtime versions (`fastapi`, `uvicorn`, `httpx`, `pydantic`).
+- [x] Restored `frontend/public/nexus-icon.svg` to eliminate the favicon 404.
+- [x] Added automated frontend (`frontend/tests/ui-and-api.test.mjs`) and Electron desktop (`desktop/tests/lifecycle.test.mjs`) test suites.
 
----
+### Phase 1 — Memory Intelligence (`Migration 0008`)
+- [ ] Separate Semantic Memory (`Phase 1`) cleanly from Application Intelligence (`Phase 2`).
+- [ ] Add `nomic-embed-text` (`0.208 s/vec` concurrent baseline) + `sqlite-vec` / NumPy cosine hybrid scoring alongside FTS5 fallback (never break keyword search if an extension is unavailable).
+- [ ] Differentiate indexing policies (`conversations`, `memories`, `project_docs`, `project_snippets`) and scrub secrets *before* embedding.
+- [ ] User-approved `"Save to Memory?"` chips + expanded read-only **Project Intelligence** (tree, README, symbol/code search, dependency explanation).
 
-## 3. Local AI Inference & Provider Integration
+### Phase 2 — Application Intelligence
+- [ ] Persistent custom `action_allowlist` table + Electron `.exe`/`.lnk` native file picker (`"Would you like me to add it?"`).
+- [ ] Hybrid deterministic-first model router (`action router` -> `qwen2.5-coder:1.5b` for code -> `gemma3:1b` for chat), never bypassing hardware admission checks.
+- [ ] **Transparent AI Decisions** metadata (selected model, reason, context retrieved, permissions used).
 
-| Feature | Status | Notes / Location |
-| :--- | :--- | :--- |
-| **Ollama Local Provider Discovery** | **IMPLEMENTED & VERIFIED** | Discovers installed models via `127.0.0.1:11434/api/tags` |
-| **Ollama Model Pre-existence Tracking** | **IMPLEMENTED & VERIFIED** | Records pre-running models; prevents unloading external workloads |
-| **Gemma 3:1B Streaming Inference** | **IMPLEMENTED & VERIFIED** | Live token streaming via SSE at `/api/ai/stream` |
-| **Frontend SSE Stream Integration** | **IMPLEMENTED & VERIFIED** | `api.ai.streamChat` in `ConversationWorkspace.tsx` renders progressive SSE tokens |
-| **Qwen 2.5 Coder 1.5B (Coding Role)** | **IMPLEMENTED & VERIFIED** | Backend validation, UI selector, coding system prompt, live streaming ($25.0\text{–}26.5\text{ tok/s}$) & switching verified on `abe03dc` |
-| **Phi-4-mini (Explicit Confirmation)** | **PARTIALLY IMPLEMENTED** | Confirmation modal, 4.0 GB RAM admission gate & mocked tests complete; live inference/benchmarks pending |
-| **Nomic Embed Text (Embeddings)** | **PLANNED** | Blocked from chat; scheduled for Phase 2.6 (Vector memory integration) |
-| **Multi-Model Concurrency** | **DEPRECATED / OUT OF SCOPE** | Explicitly blocked on 16GB shared-memory hardware |
+### Phase 3 — Voice Intelligence
+- [ ] Explicit **Push-to-Talk (`Alt+Space`)** mic lifecycle (zero passive background mic listening).
+- [ ] `Silero VAD` + benchmarked STT (`faster-whisper` `base`/`small` INT8 tested specifically on Hindi/Hinglish vs English) + `Kokoro-82M` / `Piper` fallback TTS.
+- [ ] Immediate barge-in speech cancellation synced to `GrokBlob` orb states.
 
----
+### Phase 4 — Desktop Agent & Task Execution Engine
+- [ ] Separated execution service using **Windows UI Automation (`IUIAutomation`)** — never raw coordinate VLM screenshots.
+- [ ] Pre-action verification of target **HWND + PID + executable path**, with scraped UI text quarantined as untrusted data.
+- [ ] Stateful multi-step **Task Execution Engine & Task Recovery** + transactional file staging (`Preview -> Approve -> Stage -> Verify -> Commit` with destination-checked 24h Undo).
+- [ ] Resource-Aware Scheduler (defer heavy work during IDE compilation / stop NEXUS background tasks on close).
 
-## 4. UI & User Experience
-
-| Feature | Status | Notes / Location |
-| :--- | :--- | :--- |
-| **Local Chat Interface** | **IMPLEMENTED & VERIFIED** | Real-time markdown, streaming text, model badge |
-| **Live Hardware Metrics Gauge** | **IMPLEMENTED & VERIFIED** | RAM & CPU percentage indicators in desktop header |
-| **Resource Settings Panel** | **IMPLEMENTED & VERIFIED** | Configures and validates admission boundaries |
-| **Companion Quick AI Prompting** | **PARTIALLY IMPLEMENTED** | Companion window functional; streaming prompt wiring in progress |
-| **Voice / Audio Capture** | **PLANNED** | Future post-Phase 3 milestone |
-| **Offline Vector Document Search (RAG)** | **PLANNED** | Scheduled for Phase 4 |
-
----
-
-## 5. Completed vs Upcoming Phases
-
-- [x] **Phase 1**: Core Scaffold, Dual-Window Electron Shell, Resource Manager Baseline.
-- [x] **Phase 1.5**: Comprehensive Runtime & Safety Audit.
-- [x] **Phase 1.6**: Close Behavior, SQLite Resource Limits Persistence, Win32 Error Fallbacks.
-- [x] **Phase 1.7**: Process Ownership Guardrails & Resource Safety Floor Verification.
-- [x] **Phase 2.1**: Ollama Integration Preflight & Model Inventory Audit.
-- [x] **Phase 2.2**: Local Provider Abstraction & Safe Model Discovery.
-- [x] **Phase 2.3**: Real Gemma 3:1B Streaming AI Integration & SSE API.
-- [x] **Phase 2.4**: Multi-Model Routing, Concurrency Lock, UI Selector, Live Verification & Windows Telemetry Cache Fix *(Live Gemma/Qwen verified at `abe03dc`; sub-15.6 ms CPU telemetry cache verified subsequently)*.
-- [ ] **Phase 2.5**: Security Hardening (Local Auth Token, CORS, Companion Sandbox, Memory Secret Scrubber & Telemetry Extensions).
-- [ ] **Phase 2.6**: Nomic Embeddings & Local Vector Store Integration.
-- [ ] **Phase 3**: Dynamic Task Scheduling & CPU Pinning.
-- [ ] **Phase 4**: Local Document Context & RAG Workflows.
+### Phase 5 — Performance & Distribution
+- [ ] Locally benchmark experimental candidates (`OpenVINO GenAI` on Intel UHD, `BitNet b1.58`, `Qwen3 4B`) against our recorded `i3-1215U` baseline before any default changes.
+- [ ] Installer & auto-update packaging (`electron-builder`) + full E2E regression suite.

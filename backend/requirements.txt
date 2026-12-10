@@ -1,0 +1,7 @@
+# Pinned NEXUS Backend Runtime Dependencies (Verified 2026-12-10)
+anyio==4.12.1
+fastapi==0.128.0
+httpx==0.28.1
+pydantic==2.12.5
+starlette==0.50.0
+uvicorn==0.40.0
