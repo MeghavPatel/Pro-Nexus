@@ -4,7 +4,7 @@ Centralizes supported model metadata, role classification, RAM admission floors,
 system prompt routing, and strict chat allowlist enforcement.
 """
 from dataclasses import dataclass
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
 
 DEFAULT_CHAT_MODEL = "gemma3:1b"
 
@@ -27,6 +27,7 @@ class ModelSpec:
     is_experimental: bool = False
     system_prompt: Optional[str] = None
     warning_message: Optional[str] = None
+    capabilities: Tuple[str, ...] = ("general_chat",)
 
 
 MODEL_REGISTRY: Dict[str, ModelSpec] = {
@@ -40,6 +41,7 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
         min_ram_gb=2.0,
         is_experimental=False,
         system_prompt=None,
+        capabilities=("fast_chat", "general_chat", "low_ram"),
     ),
     "qwen2.5-coder:1.5b": ModelSpec(
         tag="qwen2.5-coder:1.5b",
@@ -55,6 +57,7 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
             "Write clean, accurate, well-structured code. Explain key technical decisions concisely, "
             "respect edge cases, and never invent unverified APIs or file paths."
         ),
+        capabilities=("coding", "long_context", "low_ram"),
     ),
     "phi4-mini:latest": ModelSpec(
         tag="phi4-mini:latest",
@@ -73,6 +76,7 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
             "Phi-4 Mini (~4.8 GB RAM peak) is restricted: it may run noticeably slower and consume "
             "substantial memory. At least 4.0 GB of free system RAM is required."
         ),
+        capabilities=("reasoning", "structured_json", "heavy_ram"),
     ),
     "qwen3:1.7b": ModelSpec(
         tag="qwen3:1.7b",
@@ -85,6 +89,50 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
         is_experimental=True,
         system_prompt=None,
         warning_message="Optional experimental model; latency and output quality may vary.",
+        capabilities=("experimental", "reasoning", "low_ram"),
+    ),
+    "qwen2.5:0.5b": ModelSpec(
+        tag="qwen2.5:0.5b",
+        display_name="Qwen 2.5:0.5B",
+        role="fast_assistant",
+        role_label="Ultra-Fast Quick Assistant",
+        is_chat_allowed=True,
+        requires_confirmation=False,
+        min_ram_gb=2.0,
+        is_experimental=False,
+        system_prompt=None,
+        capabilities=("fast_chat", "ultra_light", "low_ram"),
+    ),
+    "qwen2.5:3b": ModelSpec(
+        tag="qwen2.5:3b",
+        display_name="Qwen 2.5:3B",
+        role="general_reasoning",
+        role_label="Balanced 3B Assistant",
+        is_chat_allowed=True,
+        requires_confirmation=False,
+        min_ram_gb=2.5,
+        is_experimental=False,
+        system_prompt=None,
+        capabilities=("reasoning", "structured_json", "balanced"),
+    ),
+    "qwen2.5-coder:7b": ModelSpec(
+        tag="qwen2.5-coder:7b",
+        display_name="Qwen 2.5 Coder 7B",
+        role="restricted_coding",
+        role_label="Heavy Coding (Restricted 7B)",
+        is_chat_allowed=True,
+        requires_confirmation=True,
+        min_ram_gb=4.0,
+        is_experimental=False,
+        system_prompt=(
+            "You are NEXUS Coding Assistant (7B). Provide thorough, accurate engineering solutions "
+            "with minimal filler."
+        ),
+        warning_message=(
+            "Qwen 2.5 Coder 7B (~4.7 GB) is heavy for 16 GB shared DDR4 systems and will run slowly on CPU. "
+            "At least 4.0 GB of free system RAM is required."
+        ),
+        capabilities=("coding", "reasoning", "structured_json", "heavy_ram"),
     ),
     "nomic-embed-text:latest": ModelSpec(
         tag="nomic-embed-text:latest",
@@ -96,24 +144,86 @@ MODEL_REGISTRY: Dict[str, ModelSpec] = {
         min_ram_gb=2.0,
         is_experimental=False,
         warning_message="Embedding model reserved for Phase 2.6 vector indexing; cannot be used for chat.",
+        capabilities=("embeddings_only",),
     ),
 }
 
 
+_NON_CHAT_EMBED_HINTS = ("embed", "bge-", "mxbai", "e5-", "nomic-embed", "snowflake-arctic-embed")
+
+
+def build_custom_model_spec(tag: str, size_gb: Optional[float] = None) -> ModelSpec:
+    """
+    Build a safe dynamic ModelSpec for a verified locally installed custom model
+    (.gguf file inside backend/models/ or installed model in local Ollama).
+    Models >= 2.2 GB automatically require explicit confirmation + >= 4.0 GB free RAM.
+    """
+    clean_tag = (tag or "").strip()
+    low = clean_tag.lower()
+    is_embed = any(hint in low for hint in _NON_CHAT_EMBED_HINTS)
+    heavy = bool(size_gb is not None and size_gb >= 2.2)
+
+    display = clean_tag
+    if low.startswith("gguf:"):
+        display = clean_tag[5:].replace("_", " ").replace("-", " ")
+        role_label = f"Custom Local GGUF ({size_gb:.2f} GB)" if size_gb else "Custom Local GGUF"
+    else:
+        role_label = f"Local Installed Model ({size_gb:.2f} GB)" if size_gb else "Local Installed Model"
+
+    caps: List[str] = ["general_chat"]
+    if is_embed:
+        role = "memory_embeddings"
+        role_label = "Embeddings Only (Non-Chat)"
+        caps = ["embeddings_only"]
+    elif heavy:
+        role = "custom_heavy"
+        role_label = f"{role_label} · Confirm >= 4GB RAM"
+        caps = ["reasoning", "heavy_ram"]
+        if "coder" in low or "code" in low:
+            caps.append("coding")
+    else:
+        role = "custom_local"
+        caps = ["fast_chat", "low_ram"]
+        if "coder" in low or "code" in low:
+            caps.append("coding")
+
+    return ModelSpec(
+        tag=clean_tag,
+        display_name=display[:64],
+        role=role,
+        role_label=role_label,
+        is_chat_allowed=not is_embed,
+        requires_confirmation=heavy,
+        min_ram_gb=4.0 if heavy else 2.0,
+        is_experimental=False,
+        system_prompt=None,
+        capabilities=tuple(caps),
+        warning_message=(
+            f"Custom model '{display}' (~{size_gb:.2f} GB) exceeds lightweight limits and requires "
+            "explicit confirmation + at least 4.0 GB free RAM on shared-memory laptops."
+            if heavy
+            else None
+        ),
+    )
+
+
 def validate_chat_model(
     model_name: Optional[str],
-    is_explicit_confirmation: bool = False
+    is_explicit_confirmation: bool = False,
+    discovered_specs: Optional[Dict[str, ModelSpec]] = None,
 ) -> ModelSpec:
     """
-    Validate a requested model name against the strict chat allowlist.
+    Validate a requested model name against built-in MODEL_REGISTRY or verified locally installed custom models.
     - Defaults to gemma3:1b when model_name is None or blank.
-    - Rejects unknown/unlisted model names with ValueError.
-    - Rejects non-chat models (such as nomic-embed-text:latest) with ValueError.
-    - Enforces explicit user confirmation for restricted models (Phi-4-mini).
+    - Rejects unknown/uninstalled model names with ValueError.
+    - Rejects non-chat embedding models with ValueError.
+    - Enforces explicit user confirmation for heavy/restricted models.
     """
     target = (model_name or "").strip() or DEFAULT_CHAT_MODEL
 
     spec = MODEL_REGISTRY.get(target)
+    if spec is None and discovered_specs:
+        spec = discovered_specs.get(target)
     if spec is None:
         allowed = ", ".join(m.tag for m in MODEL_REGISTRY.values() if m.is_chat_allowed)
         raise ValueError(

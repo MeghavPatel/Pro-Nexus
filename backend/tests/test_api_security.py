@@ -127,6 +127,17 @@ class TestAPISecurity(unittest.TestCase):
         res_localhost = self.auth_client.get("/api/resources/limits", headers={"Host": "localhost:8765"})
         self.assertEqual(res_localhost.status_code, 200)
 
+        prev_port = os.environ.get("NEXUS_PORT")
+        try:
+            os.environ["NEXUS_PORT"] = "51234"
+            res_dyn = self.auth_client.get("/api/resources/limits", headers={"Host": "127.0.0.1:51234"})
+            self.assertEqual(res_dyn.status_code, 200)
+        finally:
+            if prev_port is None:
+                os.environ.pop("NEXUS_PORT", None)
+            else:
+                os.environ["NEXUS_PORT"] = prev_port
+
         prev_testing = os.environ.pop("NEXUS_TESTING", None)
         try:
             res_prod_testserver = self.auth_client.get("/api/resources/limits")

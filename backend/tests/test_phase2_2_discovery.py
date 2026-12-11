@@ -228,9 +228,10 @@ class TestPhase22Discovery(unittest.TestCase):
             unload_res = await provider.unload_model("gemma3:1b")
             self.assertFalse(unload_res)
 
-            chat_res = await provider.generate_response([{"role": "user", "content": "Hello"}])
-            self.assertIn("Phase 2.2 Local AI Discovery", chat_res["reply"])
-            self.assertFalse(chat_res["is_mock_response"])
+            with patch.object(provider, "is_available", return_value=False):
+                chat_res = await provider.generate_response([{"role": "user", "content": "Hello"}])
+                self.assertIn("Phase 2.2 Local AI Discovery", chat_res["reply"])
+                self.assertFalse(chat_res["is_mock_response"])
 
         asyncio.run(_test())
 

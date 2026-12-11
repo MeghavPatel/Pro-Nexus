@@ -61,6 +61,9 @@ test('DynamicIsland renders standby pill and ActionLogView renders audit header'
   };
   const { DynamicIsland } = await importTsxModule('src/components/companion/DynamicIsland.tsx');
   const { ActionLogView } = await importTsxModule('src/components/actions/ActionLogView.tsx');
+  const { MemoryManager } = await importTsxModule('src/components/memory/MemoryManager.tsx');
+  const { ProjectList } = await importTsxModule('src/components/projects/ProjectList.tsx');
+  const { Header } = await importTsxModule('src/components/layout/Header.tsx');
 
   const islandHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(DynamicIsland, {}));
   assert.ok(islandHtml.includes('NEXUS Background'), 'Collapsed DynamicIsland should display default status');
@@ -69,6 +72,56 @@ test('DynamicIsland renders standby pill and ActionLogView renders audit header'
   const actionHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(ActionLogView, {}));
   assert.ok(actionHtml.includes('Level 2 Action Log &amp; Allowlist'), 'ActionLogView should display header');
   assert.ok(actionHtml.includes('Prompt-Injection Guarded'), 'ActionLogView should display safety guarantee');
+
+  const memoryHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(MemoryManager, {}));
+  assert.ok(memoryHtml.includes('What I Learned'), 'MemoryManager should render What I Learned tab');
+  assert.ok(memoryHtml.includes('Hybrid ON'), 'MemoryManager should advertise hybrid search toggle');
+  assert.ok(memoryHtml.includes('Sync Vectors'), 'MemoryManager should include explicit vector sync control');
+
+  const projectHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(ProjectList, { onSelectProject: () => {}, onStartDiscovery: () => {} })
+  );
+  assert.ok(projectHtml.includes('Read-Only Project Folder Helper'), 'ProjectList should render Project Intelligence helper');
+
+  const headerHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(Header, {
+      onMinimize: () => {},
+      onExit: () => {},
+      onEnterMiniMode: () => {},
+      isInfoPanelOpen: false,
+      onToggleInfoPanel: () => {},
+      providerStatus: null,
+      catalog: [],
+      selectedModel: 'gemma3:1b',
+      autoRouting: true,
+      onToggleAutoRouting: () => {},
+      isBusy: false,
+      confirmedRestrictedModels: {},
+      onSelectModel: () => {},
+    })
+  );
+  assert.ok(headerHtml.includes('Auto'), 'Header should display Auto routing toggle');
+
+  const { SettingsView } = await importTsxModule('src/components/settings/SettingsView.tsx');
+  const settingsHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      metrics: {
+        cpu_percent: 20,
+        ram_used_gb: 9,
+        ram_total_gb: 16,
+        ram_available_gb: 7,
+        ram_load_percent: 56,
+        status: 'normal',
+        active_tasks_count: 0,
+        can_start_heavy_task: true,
+        hardware_tier_label: 'Balanced (16 GB RAM)',
+        timestamp: 0,
+      },
+      onExitApp: () => {},
+    })
+  );
+  assert.ok(settingsHtml.includes('Local AI Speed Benchmarks (On-Demand)'), 'SettingsView should render Benchmarks card');
+  assert.ok(settingsHtml.includes('AI Task Assignment'), 'SettingsView should render Task Assignment card');
 });
 
 test('api.ts attaches X-NEXUS-Token and enforces user_typed / shutdown headers', async () => {

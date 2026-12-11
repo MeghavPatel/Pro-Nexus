@@ -19,6 +19,7 @@ export interface PickedFileResult {
 export interface NexusIPCBridge {
   system: {
     getSessionToken: () => Promise<string | null>;
+    getBackendUrl: () => Promise<string | null>;
     getHealth: () => Promise<any>;
     getMetrics: () => Promise<any>;
     exitApp: () => void;
@@ -29,11 +30,14 @@ export interface NexusIPCBridge {
     readClipboardText: () => Promise<string>;
     pickFileAndRead: () => Promise<PickedFileResult | null>;
     pickFolder: () => Promise<string | null>;
+    pickExecutable: () => Promise<{ displayName?: string; executablePath?: string; error?: string } | null>;
+    openModelsFolder: () => Promise<string>;
+    importGgufModel: () => Promise<{ fileName?: string; destPath?: string; error?: string } | null>;
   };
   companion: {
     onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
-    setExpanded: (expanded: boolean) => void;
+    setExpanded: (opts: boolean | { expanded: boolean; width?: number; height?: number }) => void;
     close: () => void;
     reportBackgroundTask: (task: BackgroundTaskPayload) => void;
   };
@@ -42,6 +46,7 @@ export interface NexusIPCBridge {
 contextBridge.exposeInMainWorld('nexusAPI', {
   system: {
     getSessionToken: () => ipcRenderer.invoke('system:session-token'),
+    getBackendUrl: () => ipcRenderer.invoke('system:backend-url'),
     getHealth: () => ipcRenderer.invoke('system:health'),
     getMetrics: () => ipcRenderer.invoke('system:metrics'),
     exitApp: () => ipcRenderer.send('app:exit'),
@@ -52,6 +57,9 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     readClipboardText: () => ipcRenderer.invoke('system:read-clipboard'),
     pickFileAndRead: () => ipcRenderer.invoke('dialog:pick-file'),
     pickFolder: () => ipcRenderer.invoke('dialog:pick-folder'),
+    pickExecutable: () => ipcRenderer.invoke('dialog:pick-executable'),
+    openModelsFolder: () => ipcRenderer.invoke('system:open-models-folder'),
+    importGgufModel: () => ipcRenderer.invoke('dialog:import-gguf'),
   },
   companion: {
     onStateChange: (callback: (state: any) => void) => {
@@ -64,8 +72,16 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     sendAction: (action: string, payload?: any) => {
       ipcRenderer.send('companion:action', { action, payload });
     },
-    setExpanded: (expanded: boolean) => {
-      ipcRenderer.send('companion:resize', Boolean(expanded));
+    setExpanded: (opts: boolean | { expanded: boolean; width?: number; height?: number }) => {
+      if (typeof opts === 'boolean') {
+        ipcRenderer.send('companion:resize', Boolean(opts));
+      } else {
+        ipcRenderer.send('companion:resize', {
+          expanded: Boolean(opts?.expanded),
+          width: opts?.width,
+          height: opts?.height,
+        });
+      }
     },
     close: () => {
       ipcRenderer.send('companion:close');

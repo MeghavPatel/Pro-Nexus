@@ -21,19 +21,23 @@ from pathlib import Path
 import re
 import shutil
 import subprocess
-from typing import Any, Dict, List, Optional, Tuple
+import time
+from typing import Any, Dict, List, Optional, Set, Tuple
 from urllib.parse import quote_plus, urlparse
 import uuid
 import webbrowser
 
 from pydantic import BaseModel, Field
 
-from app.db.database import get_db_cursor
+from app.db.database import get_db_cursor, get_setting, set_setting
 from app.services.ai.factory import AIProviderFactory
+from app.services.free_apis import resolve_youtube_play_url
 
 MAX_ACTION_LOG_ROWS = 500
 FUZZY_AUTO_THRESHOLD = 0.84
 FUZZY_SUGGEST_THRESHOLD = 0.65
+_TRUSTED_HOSTS_SETTING_KEY = "level2_trusted_web_hosts"
+_SESSION_TRUSTED_HOSTS: Set[str] = set()
 
 SITE_ALLOWLIST: Dict[str, Tuple[str, str]] = {
     "youtube": ("YouTube", "https://www.youtube.com"),
@@ -157,11 +161,11 @@ _DOMAIN_OR_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _ACTION_VERBS = (
-    "open", "launch", "start", "run", "search", "google", "kholo", "chalao",
+    "open", "launch", "start", "run", "play", "search", "google", "kholo", "chalao",
     "chalu", "type", "click", "delete", "remove", "send", "mail", "email", "press",
 )
 _CLAUSE_SPLIT_RE = re.compile(
-    rf"\s*(?:,|\bthen\b|\bphir\b)\s*|\s+(?:and|aur)\s+(?:(?:in\s+that|in\s+it|inside\s+(?:that|it)|usme)\s+)?(?=(?:{'|'.join(_ACTION_VERBS)})\b)",
+    rf"\s*(?:,|\bthen\b|\bphir\b)\s*|\s+(?:and|aur)\s+(?:(?:in\s+that|in\s+it|inside\s+(?:that|it)|usme)\s+)?(?!play(?:\s+it)?\s*$)(?=(?:{'|'.join(_ACTION_VERBS)})\b)",
     re.IGNORECASE,
 )
 _LEVEL3_VERB_LABELS: Tuple[Tuple[re.Pattern[str], str], ...] = (
@@ -207,8 +211,133 @@ def _lookup_windows_app_path(exe_name: Optional[str]) -> Optional[str]:
     return None
 
 
+def _normalize_app_key(raw: str) -> str:
+    return re.sub(r"[^a-z0-9]+", " ", (raw or "").strip().lower()).strip()
+
+
+def validate_custom_executable_path(raw_path: str) -> Path:
+    """Strictly validate user-picked Windows executable (.exe only, local file, never script/UNC)."""
+    text = (raw_path or "").strip().strip('"')
+    if not text or text.startswith("\\\\"):
+        raise ValueError("UNC network paths and blank paths are not allowed.")
+    try:
+        resolved = Path(text).expanduser().resolve(strict=True)
+    except Exception:
+        raise ValueError("Selected executable file does not exist.")
+    if not resolved.is_file() or resolved.suffix.lower() != ".exe":
+        raise ValueError("Only verified local .exe applications can be added to the allowlist.")
+    return resolved
+
+
+def list_custom_allowlist_apps() -> List[Dict[str, Any]]:
+    try:
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "SELECT id, app_key, display_name, executable_path, aliases_json, added_by, created_at "
+                "FROM action_allowlist ORDER BY display_name ASC"
+            )
+            rows = cursor.fetchall()
+    except Exception:
+        return []
+    out: List[Dict[str, Any]] = []
+    for r in rows:
+        try:
+            aliases = json.loads(r["aliases_json"] or "[]")
+        except Exception:
+            aliases = []
+        out.append({
+            "id": r["id"],
+            "app_key": r["app_key"],
+            "display_name": r["display_name"],
+            "executable_path": r["executable_path"],
+            "aliases": [a for a in aliases if isinstance(a, str)],
+            "added_by": r["added_by"],
+            "created_at": r["created_at"],
+        })
+    return out
+
+
+def add_custom_allowlist_app(
+    display_name: str,
+    executable_path: str,
+    aliases: Optional[List[str]] = None,
+) -> Dict[str, Any]:
+    resolved = validate_custom_executable_path(executable_path)
+    clean_disp = " ".join((display_name or resolved.stem).strip().split())[:64]
+    app_key = _normalize_app_key(clean_disp) or _normalize_app_key(resolved.stem)
+    if not app_key:
+        raise ValueError("Application name must contain letters or digits.")
+    if app_key in APP_ALLOWLIST:
+        raise ValueError(f"'{APP_ALLOWLIST[app_key]['display']}' is already a built-in allowlisted app.")
+
+    alias_set = {app_key, _normalize_app_key(resolved.stem)}
+    for a in aliases or []:
+        na = _normalize_app_key(a)
+        if na:
+            alias_set.add(na)
+    alias_list = sorted(a for a in alias_set if a)
+    row_id = f"app_{uuid.uuid4().hex[:8]}"
+
+    with get_db_cursor() as cursor:
+        cursor.execute("SELECT id FROM action_allowlist WHERE app_key = ?", (app_key,))
+        existing = cursor.fetchone()
+        if existing:
+            cursor.execute(
+                "UPDATE action_allowlist SET display_name = ?, executable_path = ?, aliases_json = ? WHERE id = ?",
+                (clean_disp, str(resolved), json.dumps(alias_list), existing["id"]),
+            )
+            row_id = existing["id"]
+        else:
+            cursor.execute(
+                """
+                INSERT INTO action_allowlist (id, app_key, display_name, executable_path, aliases_json, added_by)
+                VALUES (?, ?, ?, ?, ?, 'user_picker')
+                """,
+                (row_id, app_key, clean_disp, str(resolved), json.dumps(alias_list)),
+            )
+
+    record_action_log("open_app", clean_disp, f"allowlisted: {resolved.name}")
+    return {
+        "id": row_id,
+        "app_key": app_key,
+        "display_name": clean_disp,
+        "executable_path": str(resolved),
+        "aliases": alias_list,
+    }
+
+
+def delete_custom_allowlist_app(app_id: str) -> bool:
+    with get_db_cursor() as cursor:
+        cursor.execute("DELETE FROM action_allowlist WHERE id = ?", (app_id,))
+        return cursor.rowcount > 0
+
+
+def _get_effective_app_catalog() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, str]]:
+    """Combine code-defined built-in allowlist with user-picked SQLite custom apps cleanly."""
+    merged_apps: Dict[str, Dict[str, Any]] = {
+        k: {**v, "custom": False} for k, v in APP_ALLOWLIST.items()
+    }
+    merged_aliases: Dict[str, str] = dict(APP_ALIASES)
+    for item in list_custom_allowlist_apps():
+        key = item["app_key"]
+        merged_apps[key] = {
+            "display": item["display_name"],
+            "candidates": [item["executable_path"]],
+            "reg_key": None,
+            "which": [],
+            "custom": True,
+            "id": item["id"],
+        }
+        merged_aliases[key] = key
+        for al in item.get("aliases", []):
+            if al not in merged_aliases:
+                merged_aliases[al] = key
+    return merged_apps, merged_aliases
+
+
 def resolve_allowlisted_app_executable(app_key: str) -> Optional[str]:
-    spec = APP_ALLOWLIST.get(app_key)
+    merged_apps, _ = _get_effective_app_catalog()
+    spec = merged_apps.get(app_key)
     if not spec:
         return None
     for candidate in spec.get("candidates", []):
@@ -224,11 +353,110 @@ def resolve_allowlisted_app_executable(app_key: str) -> Optional[str]:
     return None
 
 
-def _launch_process_safely(argv: List[str]) -> None:
+def _normalize_trusted_host(raw_url_or_host: str) -> Optional[str]:
+    text = (raw_url_or_host or "").strip()
+    if not text:
+        return None
+    if "://" in text:
+        host = urlparse(text).hostname or ""
+    else:
+        host = urlparse(f"https://{text}").hostname or ""
+    host = host.lower().strip().rstrip(".")
+    if host.startswith("www."):
+        host = host[4:]
+    if not host or "." not in host or host in ("localhost", "localhost.localdomain") or host.endswith((".local", ".internal", ".localhost")):
+        return None
+    try:
+        ipaddress.ip_address(host)
+        return None
+    except ValueError:
+        pass
+    return host
+
+
+def _load_always_trusted_hosts() -> Set[str]:
+    try:
+        raw = get_setting(_TRUSTED_HOSTS_SETTING_KEY)
+        if not raw:
+            return set()
+        data = json.loads(raw)
+        if isinstance(data, list):
+            return {h for h in (_normalize_trusted_host(str(x)) for x in data) if h}
+    except Exception:
+        pass
+    return set()
+
+
+def _save_always_trusted_hosts(hosts: Set[str]) -> None:
+    cleaned = sorted(h for h in hosts if h)[:50]
+    set_setting(_TRUSTED_HOSTS_SETTING_KEY, json.dumps(cleaned))
+
+
+def list_trusted_web_hosts() -> Dict[str, List[str]]:
+    return {
+        "session": sorted(_SESSION_TRUSTED_HOSTS),
+        "always": sorted(_load_always_trusted_hosts()),
+    }
+
+
+def grant_trusted_web_host(url_or_host: str, scope: str) -> Optional[str]:
+    host = _normalize_trusted_host(url_or_host)
+    if not host:
+        return None
+    if scope == "session":
+        _SESSION_TRUSTED_HOSTS.add(host)
+    elif scope == "always":
+        hosts = _load_always_trusted_hosts()
+        hosts.add(host)
+        _save_always_trusted_hosts(hosts)
+    return host
+
+
+def revoke_trusted_web_host(url_or_host: str) -> bool:
+    host = _normalize_trusted_host(url_or_host)
+    if not host:
+        return False
+    changed = False
+    if host in _SESSION_TRUSTED_HOSTS:
+        _SESSION_TRUSTED_HOSTS.discard(host)
+        changed = True
+    always = _load_always_trusted_hosts()
+    if host in always:
+        always.discard(host)
+        _save_always_trusted_hosts(always)
+        changed = True
+    return changed
+
+
+def is_step_preapproved(step: Dict[str, Any]) -> bool:
+    if step.get("action") != "open_url":
+        return True
+    host = _normalize_trusted_host(str(step.get("target") or ""))
+    if not host:
+        return False
+    return host in _SESSION_TRUSTED_HOSTS or host in _load_always_trusted_hosts()
+
+
+def _launch_process_safely(argv: List[str]) -> Any:
     kwargs: Dict[str, Any] = {"shell": False}
     if os.name == "nt" and hasattr(subprocess, "DETACHED_PROCESS"):
         kwargs["creationflags"] = subprocess.DETACHED_PROCESS
-    subprocess.Popen(argv, **kwargs)
+    return subprocess.Popen(argv, **kwargs)
+
+
+def _verify_launched_process(proc: Any, display_name: str) -> Optional[str]:
+    """Post-action verifier: fail honestly if a launched child exits immediately with non-zero code."""
+    if proc is None:
+        return None
+    poll_fn = getattr(proc, "poll", None)
+    if not callable(poll_fn):
+        return None
+    if type(proc).__name__ == "Popen":
+        time.sleep(0.06)
+    rc = poll_fn()
+    if isinstance(rc, int) and not isinstance(rc, bool) and rc != 0:
+        return f"Could not open {display_name}: process exited immediately with code {rc}."
+    return None
 
 
 def _open_url_safely(url: str) -> None:
@@ -307,6 +535,23 @@ def _extract_clause_action_target(clause: str) -> Tuple[Optional[str], Optional[
         return None, None
     low = raw.lower()
 
+    # Online YouTube channel / play intents ("open mrbeast youtube channel and play it", "play lofi on youtube")
+    m_yt_chan = re.match(
+        r"^(?:please\s+|zara\s+)?(?:open|launch|start|play|chalao)?\s*(.+?)\s+youtube\s+channel(?:\s+(?:and\s+)?play(?:\s+it)?)?$",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_yt_chan and m_yt_chan.group(1).strip():
+        return ("play_yt", m_yt_chan.group(1).strip())
+
+    m_yt_play = re.match(
+        r"^(?:please\s+|zara\s+)?(?:play|chalao)\s+(.+?)\s+(?:on\s+youtube|youtube(?:\s+pe|\s+par)?)$",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_yt_play and m_yt_play.group(1).strip():
+        return ("play_yt", m_yt_play.group(1).strip())
+
     # Search imperatives
     m_search = re.match(
         r"^(?:please\s+|zara\s+)?(?:search|google|look\s+up)(?:\s+(?:the\s+web|web|on\s+google))?(?:\s+for)?\s+(.+)$",
@@ -378,6 +623,19 @@ def _resolve_single_clause(clause: str) -> Dict[str, Any]:
             "kind": "rejected",
             "target": raw_target[:120],
             "reply": "Direct file paths and shell commands are not allowed. Use an allowed app or folder name.",
+        }
+
+    if verb == "play_yt":
+        url = _build_search_url(raw_target, engine="youtube")
+        return {
+            "kind": "step",
+            "step": {
+                "action": "open_url",
+                "target": url,
+                "display": f"Open & play \"{raw_target}\" on YouTube",
+                "editable_query": raw_target,
+                "search_engine": "youtube_play",
+            },
         }
 
     if verb == "search_yt":
@@ -471,16 +729,17 @@ def _resolve_single_clause(clause: str) -> Dict[str, Any]:
             "reply": f"Folder '{cleaned}' is not in the allowed folders list yet.",
         }
 
-    # Match allowlisted app with typo tolerance
-    app_alias, app_score = _fuzzy_match_key(cleaned, APP_ALIASES)
+    # Match allowlisted app (built-in + custom user-added) with typo tolerance
+    merged_apps, merged_aliases = _get_effective_app_catalog()
+    app_alias, app_score = _fuzzy_match_key(cleaned, merged_aliases)
     if app_alias and app_score >= FUZZY_AUTO_THRESHOLD:
-        canonical = APP_ALIASES[app_alias]
+        canonical = merged_aliases[app_alias]
         return {
             "kind": "step",
             "step": {
                 "action": "open_app",
                 "target": canonical,
-                "display": f"Open {APP_ALLOWLIST[canonical]['display']}",
+                "display": f"Open {merged_apps[canonical]['display']}",
             },
         }
 
@@ -529,8 +788,8 @@ def _resolve_single_clause(clause: str) -> Dict[str, Any]:
 
     # Medium confidence typo -> ask user "Did you mean ...?" cleanly instead of guessing
     if app_alias and app_score >= FUZZY_SUGGEST_THRESHOLD and abs(len(cleaned) - len(app_alias)) <= 3:
-        canonical = APP_ALIASES[app_alias]
-        disp = APP_ALLOWLIST[canonical]["display"]
+        canonical = merged_aliases[app_alias]
+        disp = merged_apps[canonical]["display"]
         return {
             "kind": "did_you_mean",
             "target": cleaned,
@@ -608,13 +867,14 @@ def _execute_validated_steps(steps: List[Dict[str, Any]]) -> Tuple[bool, List[st
             if s["action"] == "open_url":
                 paired_urls.append(_validate_open_url(s["target"]))
 
+    merged_apps, _ = _get_effective_app_catalog()
     for step in steps:
         action = step["action"]
         target = step["target"]
 
         try:
             if action == "open_app":
-                spec = APP_ALLOWLIST.get(target)
+                spec = merged_apps.get(target)
                 if not spec:
                     raise ValueError(f"App '{target}' is not allowed.")
                 exe = resolve_allowlisted_app_executable(target)
@@ -625,9 +885,15 @@ def _execute_validated_steps(steps: List[Dict[str, Any]]) -> Tuple[bool, List[st
                         logs.append(log)
                     return False, [msg], logs
                 if browser_step is not None and step is browser_step and paired_urls:
-                    _launch_process_safely([exe, *paired_urls])
+                    proc = _launch_process_safely([exe, *paired_urls])
                 else:
-                    _launch_process_safely([exe])
+                    proc = _launch_process_safely([exe])
+                verify_err = _verify_launched_process(proc, spec["display"])
+                if verify_err:
+                    log = record_action_log(action, target, f"failed: {verify_err}")
+                    if log:
+                        logs.append(log)
+                    return False, [verify_err], logs
                 log = record_action_log(action, target, "success")
                 if log:
                     logs.append(log)
@@ -645,7 +911,13 @@ def _execute_validated_steps(steps: List[Dict[str, Any]]) -> Tuple[bool, List[st
                         logs.append(log)
                     return False, [msg], logs
                 explorer_exe = resolve_allowlisted_app_executable("file explorer") or "explorer.exe"
-                _launch_process_safely([explorer_exe, str(fpath)])
+                proc = _launch_process_safely([explorer_exe, str(fpath)])
+                verify_err = _verify_launched_process(proc, f"{disp} folder")
+                if verify_err:
+                    log = record_action_log(action, target, f"failed: {verify_err}")
+                    if log:
+                        logs.append(log)
+                    return False, [verify_err], logs
                 log = record_action_log(action, target, "success")
                 if log:
                     logs.append(log)
@@ -920,8 +1192,8 @@ async def route_level2_message(message: str, input_source: str = "unknown") -> D
 
     # If ALL clauses matched valid Level 2 steps cleanly:
     if steps and not unmatched:
-        has_web = any(s["action"] == "open_url" for s in steps)
-        if has_web:
+        needs_web_approval = any(s["action"] == "open_url" and not is_step_preapproved(s) for s in steps)
+        if needs_web_approval:
             plan_id = _store_pending_plan(steps)
             step_summary = " → ".join(s["display"] for s in steps)
             return {
@@ -932,6 +1204,12 @@ async def route_level2_message(message: str, input_source: str = "unknown") -> D
                 "steps": steps,
                 "reply": f"Ready to run: {step_summary}. Approve below to open.",
             }
+
+        for step in steps:
+            if step["action"] == "open_url" and step.get("search_engine") == "youtube_play":
+                q = step.get("editable_query") or ""
+                if q:
+                    step["target"] = resolve_youtube_play_url(q)
 
         ok, labels, logs = _execute_validated_steps(steps)
         return {
@@ -976,8 +1254,12 @@ def execute_pending_plan(
     plan_id: str,
     approved: bool,
     edited_query: Optional[str] = None,
+    scope: str = "once",
 ) -> Dict[str, Any]:
     """Execute or deny a staged multi-step web plan cleanly with server-side re-validation."""
+    if scope not in ("once", "session", "always"):
+        raise ValueError("Approval scope must be 'once', 'session', or 'always'.")
+
     plan = _PENDING_PLANS.pop(plan_id, None)
     if not plan:
         raise KeyError("Plan not found or already executed.")
@@ -994,22 +1276,43 @@ def execute_pending_plan(
                 engine = step.get("search_engine", "google")
                 if engine == "url" or _DOMAIN_OR_URL_RE.match(clean_edit):
                     step["target"] = _validate_open_url(clean_edit)
+                elif engine == "youtube_play":
+                    step["editable_query"] = clean_edit
+                    step["target"] = _build_search_url(clean_edit, engine="youtube")
                 else:
                     step["target"] = _build_search_url(clean_edit, engine=engine)
 
+    # For approved youtube_play steps, resolve exact auto-play watch?v=... URL cleanly
+    for step in steps:
+        if step["action"] == "open_url" and step.get("search_engine") == "youtube_play":
+            q = step.get("editable_query") or ""
+            if q:
+                step["target"] = resolve_youtube_play_url(q)
+
     ok, labels, logs = _execute_validated_steps(steps)
+    trusted_added: List[str] = []
+    if ok and scope in ("session", "always"):
+        for step in steps:
+            if step["action"] == "open_url":
+                host = grant_trusted_web_host(step["target"], scope)
+                if host and host not in trusted_added:
+                    trusted_added.append(host)
+
     return {
         "handled": True,
         "executed": ok,
         "mode": "executed" if ok else "failed",
         "reply": _format_opened_summary(labels) if ok else labels[0],
         "logs": logs,
+        "approval_scope": scope,
+        "trusted_hosts_added": trusted_added,
     }
 
 
 def execute_confirmed_suggestion(action: str, target: str) -> Dict[str, Any]:
     """Execute a 'Did you mean ...?' suggestion explicitly confirmed by user click."""
-    if action == "open_app" and target in APP_ALLOWLIST:
+    merged_apps, _ = _get_effective_app_catalog()
+    if action == "open_app" and target in merged_apps:
         step = {"action": "open_app", "target": target}
     elif action == "open_folder" and target in ALLOWED_FOLDERS:
         step = {"action": "open_folder", "target": target}

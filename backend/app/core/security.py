@@ -41,6 +41,12 @@ def get_allowed_hosts() -> Set[str]:
         f"127.0.0.1:{DEFAULT_PORT}",
         f"localhost:{DEFAULT_PORT}",
     }
+    env_port = os.environ.get("NEXUS_PORT", "").strip()
+    if env_port.isdigit():
+        p = int(env_port)
+        if 1024 <= p <= 65535:
+            hosts.add(f"127.0.0.1:{p}")
+            hosts.add(f"localhost:{p}")
     if os.environ.get("NEXUS_TESTING", "").strip() == "1":
         hosts.add("testserver")
     return hosts

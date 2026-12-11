@@ -12,6 +12,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { ResourceMetrics, ResourceLimits } from '../../types';
+import { AiBenchmarksAndRoutingCard } from './AiBenchmarksAndRoutingCard';
 
 interface SettingsViewProps {
   metrics: ResourceMetrics;
@@ -102,6 +103,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ metrics, onExitApp }
           </div>
         </div>
       </div>
+
+      {/* Local AI Benchmarks & Task-to-Model Assignment */}
+      <AiBenchmarksAndRoutingCard metrics={metrics} />
 
       {/* Configurable Resource Thresholds */}
       <div className="bg-surface-elevated/80 border border-surface-border rounded-2xl p-6 space-y-5">

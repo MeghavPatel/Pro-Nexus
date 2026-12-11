@@ -25,8 +25,11 @@ class MockAIProvider(BaseAIProvider):
 
         self._available_models = [
             AIModelInfo("gemma3:1b", size_gb=0.77, context_window=8192, family="gemma", role="default_assistant"),
+            AIModelInfo("qwen2.5:0.5b", size_gb=0.39, context_window=16384, family="qwen", role="fast_assistant"),
             AIModelInfo("qwen2.5-coder:1.5b", size_gb=0.94, context_window=16384, family="qwen", role="coding_assistant"),
+            AIModelInfo("qwen2.5:3b", size_gb=1.90, context_window=16384, family="qwen", role="general_reasoning"),
             AIModelInfo("phi4-mini:latest", size_gb=2.38, context_window=16384, family="phi", role="restricted_reasoning"),
+            AIModelInfo("qwen2.5-coder:7b", size_gb=4.68, context_window=16384, family="qwen", role="restricted_coding"),
             AIModelInfo("nomic-embed-text:latest", size_gb=0.26, context_window=8192, family="nomic", role="memory_embeddings"),
             AIModelInfo("qwen3:1.7b", size_gb=1.30, context_window=8192, family="qwen", role="optional"),
         ]
@@ -112,6 +115,7 @@ class MockAIProvider(BaseAIProvider):
             d["min_ram_gb"] = spec.min_ram_gb if spec else 2.0
             d["is_experimental"] = spec.is_experimental if spec else False
             d["warning_message"] = spec.warning_message if spec else None
+            d["capabilities"] = list(spec.capabilities) if spec else ["general_chat"]
             d["is_mock"] = True
             d["provider"] = "mock"
             d["status"] = "ready_in_mock_cache"

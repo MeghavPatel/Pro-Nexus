@@ -10,6 +10,7 @@ import {
   FileText,
   Paperclip,
   Play,
+  Plus,
   ShieldAlert,
   Sparkles,
   Square,
@@ -23,6 +24,7 @@ import {
   AIProviderStatus,
   Level2PlanStep,
   Level2Suggestion,
+  MemoryCandidateSuggestion,
   Project
 } from '../../types';
 
@@ -47,6 +49,10 @@ interface Message {
     suggestion: Level2Suggestion;
     status: 'pending' | 'executed' | 'dismissed';
   };
+  memoryCandidates?: (MemoryCandidateSuggestion & { saved?: boolean })[];
+  decisionReason?: string;
+  unsupportedAppName?: string;
+  addedCustomApp?: boolean;
 }
 
 interface ConversationWorkspaceProps {
@@ -58,6 +64,7 @@ interface ConversationWorkspaceProps {
   providerStatus: AIProviderStatus | null;
   catalog: AIModelCatalogItem[];
   selectedModel: string;
+  autoRouting?: boolean;
   confirmedRestrictedModels: Record<string, boolean>;
   pendingConfirmModel: AIModelCatalogItem | null;
   switchError: string | null;
@@ -143,6 +150,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   providerStatus,
   catalog,
   selectedModel,
+  autoRouting = false,
   confirmedRestrictedModels,
   pendingConfirmModel,
   switchError,
@@ -259,7 +267,11 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     } catch (_) {}
   };
 
-  const handlePlanDecision = async (msgId: string, approved: boolean) => {
+  const handlePlanDecision = async (
+    msgId: string,
+    approved: boolean,
+    scope: 'once' | 'session' | 'always' = 'once'
+  ) => {
     const targetMsg = messages.find((m) => m.id === msgId);
     const card = targetMsg?.planCard;
     if (!card || card.status !== 'pending') return;
@@ -268,7 +280,8 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       const res = await api.actions.executePlan(
         card.planId,
         approved,
-        approved ? card.editableQuery : undefined
+        approved ? card.editableQuery : undefined,
+        approved ? scope : 'once'
       );
       setMessages((prev) =>
         prev.map((m) =>
@@ -408,6 +421,8 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                     routeRes.mode === 'needs_confirmation' && routeRes.suggestion
                       ? { suggestion: routeRes.suggestion, status: 'pending' }
                       : undefined,
+                  unsupportedAppName:
+                    routeRes.mode === 'unsupported_app' ? routeRes.target || '' : undefined,
                 }
               : m
           )
@@ -433,8 +448,24 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
+    let effectiveModel = selectedModel;
+    let routeReason: string | undefined;
+    try {
+      const decision = await api.ai.routeDecision({
+        prompt: promptText,
+        current_model: selectedModel,
+        auto_routing: autoRouting,
+        active_tab: activeProject ? 'projects' : 'chat',
+        has_code_context: !isDirectUserTyped && promptText.includes('[File:'),
+      });
+      if (decision?.selected_model && !decision.requires_confirmation) {
+        effectiveModel = decision.selected_model;
+      }
+      routeReason = decision?.reason;
+    } catch (_) {}
+
     let finalReplyText = '';
-    let finalModel = selectedModel;
+    let finalModel = effectiveModel;
     let finalProvider: string | undefined = providerStatus?.active_provider_id;
     let finalTps: number | undefined;
     let finalEvalCount: number | undefined;
@@ -469,6 +500,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                       model: finalModel,
                       provider: finalProvider,
                       isMock: chunk.is_mock ?? chunk.provider === 'mock',
+                      decisionReason: routeReason,
                     }
                   : m
               )
@@ -490,6 +522,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                         model: finalModel,
                         provider: finalProvider,
                         isMock: chunk.is_mock ?? chunk.provider === 'mock',
+                        decisionReason: routeReason,
                       }
                     : m
                 )
@@ -497,7 +530,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
             }
           }
         },
-        selectedModel,
+        effectiveModel,
         controller.signal,
         isConfirmed
       );
@@ -535,6 +568,19 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
             eval_count: finalEvalCount,
           });
           onConversationUpdated();
+        } catch (_) {}
+      }
+
+      if (isDirectUserTyped) {
+        try {
+          const sug = await api.memory.suggestExtract(promptText);
+          if (sug.candidates && sug.candidates.length > 0) {
+            setMessages((prev) =>
+              prev.map((m) =>
+                m.id === assistantMsgId ? { ...m, memoryCandidates: sug.candidates } : m
+              )
+            );
+          }
         } catch (_) {}
       }
 
@@ -804,11 +850,27 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                             <div className="flex items-center gap-2 flex-wrap pt-0.5">
                               <button
                                 type="button"
-                                onClick={() => void handlePlanDecision(m.id, true)}
+                                onClick={() => void handlePlanDecision(m.id, true, 'once')}
                                 className="flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold"
                               >
                                 <Play className="w-3 h-3" />
                                 <span>Approve</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handlePlanDecision(m.id, true, 'session')}
+                                className="px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-xs text-cyan-200"
+                                title="Trust this domain for this NEXUS session"
+                              >
+                                Session
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handlePlanDecision(m.id, true, 'always')}
+                                className="px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-xs text-violet-200"
+                                title="Always trust this HTTPS domain (revocable in Actions)"
+                              >
+                                Always
                               </button>
                               <button
                                 type="button"
@@ -882,12 +944,98 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                         </div>
                       )}
 
+                      {m.unsupportedAppName !== undefined && window.nexusAPI?.system?.pickExecutable && (
+                        <div className="mt-2">
+                          <button
+                            type="button"
+                            disabled={Boolean(m.addedCustomApp)}
+                            onClick={async () => {
+                              const picked = await window.nexusAPI?.system?.pickExecutable?.();
+                              if (!picked || picked.error || !picked.executablePath) return;
+                              try {
+                                const saved = await api.actions.addCustomApp(
+                                  picked.displayName || m.unsupportedAppName || 'Custom App',
+                                  picked.executablePath,
+                                  m.unsupportedAppName ? [m.unsupportedAppName] : []
+                                );
+                                setMessages((prev) =>
+                                  prev.map((row) =>
+                                    row.id === m.id
+                                      ? {
+                                          ...row,
+                                          addedCustomApp: true,
+                                          content: `${row.content}\nAdded "${saved.display_name}" (${saved.executable_path}) cleanly. Try "open ${saved.display_name.toLowerCase()}".`,
+                                        }
+                                      : row
+                                  )
+                                );
+                              } catch (_) {}
+                            }}
+                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
+                              m.addedCustomApp
+                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/35 text-cyan-200'
+                            }`}
+                          >
+                            <Plus className="w-3.5 h-3.5" />
+                            <span>{m.addedCustomApp ? 'Added to Allowlist' : 'Browse .exe / Shortcut to Allow'}</span>
+                          </button>
+                        </div>
+                      )}
+
+                      {m.memoryCandidates && m.memoryCandidates.length > 0 && (
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          {m.memoryCandidates.map((cand, cIdx) => (
+                            <button
+                              key={`${cand.key}-${cIdx}`}
+                              type="button"
+                              disabled={Boolean(cand.saved)}
+                              onClick={async () => {
+                                try {
+                                  await api.memory.add({
+                                    category: cand.category,
+                                    key: cand.key,
+                                    content: cand.content,
+                                    source: 'chat_approved',
+                                  });
+                                  setMessages((prev) =>
+                                    prev.map((row) =>
+                                      row.id === m.id && row.memoryCandidates
+                                        ? {
+                                            ...row,
+                                            memoryCandidates: row.memoryCandidates.map((x, j) =>
+                                              j === cIdx ? { ...x, saved: true } : x
+                                            ),
+                                          }
+                                        : row
+                                    )
+                                  );
+                                } catch (_) {}
+                              }}
+                              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
+                                cand.saved
+                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
+                                  : 'bg-violet-500/10 hover:bg-violet-500/20 border-violet-400/30 text-violet-200'
+                              }`}
+                            >
+                              <Sparkles className="w-3 h-3" />
+                              <span>{cand.saved ? 'Saved to Memory' : `Save to Memory? "${cand.content}"`}</span>
+                            </button>
+                          ))}
+                        </div>
+                      )}
+
                       {m.content && (
-                        <div className="flex items-center gap-3 pt-1 text-[10.5px] text-slate-500">
+                        <div className="flex items-center flex-wrap gap-3 pt-1 text-[10.5px] text-slate-500">
                           <span className="font-mono">
                             {m.isMock ? 'Mock' : m.model || selectedModel}
                             {m.tps && !m.wasCancelled ? ` · ${m.tps} tok/s` : ''}
                           </span>
+                          {m.decisionReason && (
+                            <span className="text-[10px] text-slate-500 truncate max-w-md" title={m.decisionReason}>
+                              {m.decisionReason}
+                            </span>
+                          )}
                           <button
                             type="button"
                             onClick={() => handleCopyMessage(m.id, m.content)}

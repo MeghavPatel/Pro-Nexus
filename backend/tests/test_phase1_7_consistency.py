@@ -7,6 +7,7 @@ import unittest
 import sys
 import os
 import asyncio
+from unittest.mock import patch
 
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
 
@@ -14,7 +15,7 @@ from tests.isolation import IsolatedNexusDB, create_test_client
 from app.main import app
 from app.core.config import HARD_MAX_CPU_PERCENT, HARD_MIN_AVAILABLE_RAM_GB
 from app.services.resource_mgr import ResourceManager
-from app.api.ai_provider import provider
+from app.api.ai_provider import factory, provider
 from app.db.database import set_setting, get_setting
 
 
@@ -34,19 +35,21 @@ class TestPhase17Consistency(unittest.TestCase):
     def test_issue_a_model_unloaded_during_clean_shutdown(self):
         """Verify that triggering shutdown cleanly unloads NEXUS-loaded models without touching external services."""
         async def _test():
-            # 1. Simulate NEXUS loading Gemma 3:1B
-            load_res = await provider.load_model("gemma3:1b")
-            self.assertTrue(load_res["success"])
-            self.assertEqual(provider.loaded_model, "gemma3:1b")
+            with patch.object(factory.ollama_provider, "is_available", return_value=False), \
+                 patch.object(factory.embedded_provider, "is_available", return_value=False):
+                # 1. Simulate NEXUS loading Gemma 3:1B cleanly via Mock provider
+                load_res = await provider.load_model("gemma3:1b")
+                self.assertTrue(load_res["success"])
+                self.assertEqual(provider.loaded_model, "gemma3:1b")
 
-            # 2. Trigger clean shutdown endpoint
-            res = self.client.post("/api/system/shutdown", headers={"X-NEXUS-Confirm": "shutdown"})
-            self.assertEqual(res.status_code, 200)
-            self.assertEqual(res.json()["status"], "shutting_down")
-            self.assertIn("external services preserved", res.json()["message"])
+                # 2. Trigger clean shutdown endpoint
+                res = self.client.post("/api/system/shutdown", headers={"X-NEXUS-Confirm": "shutdown"})
+                self.assertEqual(res.status_code, 200)
+                self.assertEqual(res.json()["status"], "shutting_down")
+                self.assertIn("external services preserved", res.json()["message"])
 
-            # 3. Verify that NEXUS model was unloaded
-            self.assertIsNone(provider.loaded_model)
+                # 3. Verify that NEXUS model was unloaded
+                self.assertIsNone(provider.loaded_model)
 
         asyncio.run(_test())
 

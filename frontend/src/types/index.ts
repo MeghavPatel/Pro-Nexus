@@ -1,4 +1,46 @@
 export type NavigationTab = 'chat' | 'projects' | 'discovery' | 'research' | 'actions' | 'memory' | 'settings';
+export type ApprovalScope = 'once' | 'session' | 'always';
+
+export interface ModelBenchmarkEntry {
+  model: string;
+  display_name: string;
+  status: 'ok' | 'skipped_admission' | 'skipped_invalid' | 'failed';
+  tokens_per_second?: number;
+  elapsed_ms?: number;
+  eval_count?: number;
+  provider?: string;
+  is_mock?: boolean;
+  ram_used_gb?: number | null;
+  ram_available_gb?: number | null;
+  size_gb?: number | null;
+  capabilities?: string[];
+  error?: string;
+  benchmarked_at?: string;
+}
+
+export interface TaskAssignmentDefinition {
+  task: string;
+  label: string;
+  criteria: string;
+}
+
+export interface TaskAssignmentsResponse {
+  saved: {
+    mode: 'auto' | 'manual';
+    assignments: Record<string, string>;
+    reasons: Record<string, string>;
+    updated_at?: string | null;
+  };
+  recommended_auto: {
+    mode: 'auto';
+    assignments: Record<string, string>;
+    reasons: Record<string, string>;
+    hardware_tier?: string;
+    hardware_tier_label?: string;
+  };
+  task_definitions: TaskAssignmentDefinition[];
+  models?: AIModelCatalogItem[];
+}
 
 export interface Project {
   id: string;
@@ -15,7 +57,7 @@ export interface Level2PlanStep {
   target: string;
   display: string;
   editable_query?: string;
-  search_engine?: 'google' | 'youtube' | 'url';
+  search_engine?: 'google' | 'youtube' | 'youtube_play' | 'url';
 }
 
 export interface Level2ActionLog {
@@ -24,6 +66,50 @@ export interface Level2ActionLog {
   target: string;
   result: string;
   created_at: string;
+}
+
+export interface CustomAllowlistApp {
+  id: string;
+  app_key: string;
+  display_name: string;
+  executable_path: string;
+  aliases: string[];
+  added_by?: string;
+  created_at?: string;
+}
+
+export interface FreeToolDefinition {
+  id: string;
+  name: string;
+  requires_key: boolean;
+  key_slot?: string;
+  category: string;
+}
+
+export interface FreeApiKeySlotStatus {
+  slot: string;
+  label: string;
+  hint: string;
+  configured: boolean;
+  masked?: string | null;
+}
+
+export interface FreeToolsCatalogResponse {
+  tools: FreeToolDefinition[];
+  key_slots: FreeApiKeySlotStatus[];
+}
+
+export interface AIRouteDecision {
+  selected_model: string;
+  display_name: string;
+  route_category: string;
+  reason: string;
+  admitted: boolean;
+  admission_note?: string | null;
+  requires_confirmation: boolean;
+  capabilities?: string[];
+  hardware_tier?: string;
+  permissions_used: string[];
 }
 
 export interface Level2Suggestion {
@@ -113,6 +199,35 @@ export interface MemoryItem {
   is_active: number;
   created_at?: string;
   updated_at?: string;
+  matched_via?: string;
+  score?: number;
+  decision_reason?: string;
+}
+
+export interface MemorySearchResponse {
+  results: MemoryItem[];
+  retrieval_mode: string;
+  semantic_active: boolean;
+  decision_reason: string;
+}
+
+export interface MemoryCandidateSuggestion {
+  category: MemoryItem['category'];
+  key: string;
+  content: string;
+}
+
+export interface WorkspaceIntelligenceResponse {
+  root_path: string;
+  folder_name: string;
+  file_count: number;
+  truncated: boolean;
+  detected_stack: string[];
+  extension_counts: Record<string, number>;
+  readme_preview: string;
+  query: string;
+  matches: { path: string; line: number; snippet: string }[];
+  read_only: boolean;
 }
 
 export interface Level2PlanStep {
@@ -120,7 +235,7 @@ export interface Level2PlanStep {
   target: string;
   display: string;
   editable_query?: string;
-  search_engine?: 'google' | 'youtube' | 'url';
+  search_engine?: 'google' | 'youtube' | 'youtube_play' | 'url';
 }
 
 export interface Level2ActionLog {
@@ -129,6 +244,50 @@ export interface Level2ActionLog {
   target: string;
   result: string;
   created_at: string;
+}
+
+export interface CustomAllowlistApp {
+  id: string;
+  app_key: string;
+  display_name: string;
+  executable_path: string;
+  aliases: string[];
+  added_by?: string;
+  created_at?: string;
+}
+
+export interface FreeToolDefinition {
+  id: string;
+  name: string;
+  requires_key: boolean;
+  key_slot?: string;
+  category: string;
+}
+
+export interface FreeApiKeySlotStatus {
+  slot: string;
+  label: string;
+  hint: string;
+  configured: boolean;
+  masked?: string | null;
+}
+
+export interface FreeToolsCatalogResponse {
+  tools: FreeToolDefinition[];
+  key_slots: FreeApiKeySlotStatus[];
+}
+
+export interface AIRouteDecision {
+  selected_model: string;
+  display_name: string;
+  route_category: string;
+  reason: string;
+  admitted: boolean;
+  admission_note?: string | null;
+  requires_confirmation: boolean;
+  capabilities?: string[];
+  hardware_tier?: string;
+  permissions_used: string[];
 }
 
 export interface Level2Suggestion {
@@ -223,7 +382,7 @@ export interface Level2PlanStep {
   target: string;
   display: string;
   editable_query?: string;
-  search_engine?: 'google' | 'youtube' | 'url';
+  search_engine?: 'google' | 'youtube' | 'youtube_play' | 'url';
 }
 
 export interface Level2ActionLog {
@@ -232,6 +391,50 @@ export interface Level2ActionLog {
   target: string;
   result: string;
   created_at: string;
+}
+
+export interface CustomAllowlistApp {
+  id: string;
+  app_key: string;
+  display_name: string;
+  executable_path: string;
+  aliases: string[];
+  added_by?: string;
+  created_at?: string;
+}
+
+export interface FreeToolDefinition {
+  id: string;
+  name: string;
+  requires_key: boolean;
+  key_slot?: string;
+  category: string;
+}
+
+export interface FreeApiKeySlotStatus {
+  slot: string;
+  label: string;
+  hint: string;
+  configured: boolean;
+  masked?: string | null;
+}
+
+export interface FreeToolsCatalogResponse {
+  tools: FreeToolDefinition[];
+  key_slots: FreeApiKeySlotStatus[];
+}
+
+export interface AIRouteDecision {
+  selected_model: string;
+  display_name: string;
+  route_category: string;
+  reason: string;
+  admitted: boolean;
+  admission_note?: string | null;
+  requires_confirmation: boolean;
+  capabilities?: string[];
+  hardware_tier?: string;
+  permissions_used: string[];
 }
 
 export interface Level2Suggestion {
@@ -311,7 +514,7 @@ export interface Level2PlanStep {
   target: string;
   display: string;
   editable_query?: string;
-  search_engine?: 'google' | 'youtube' | 'url';
+  search_engine?: 'google' | 'youtube' | 'youtube_play' | 'url';
 }
 
 export interface Level2ActionLog {
@@ -320,6 +523,50 @@ export interface Level2ActionLog {
   target: string;
   result: string;
   created_at: string;
+}
+
+export interface CustomAllowlistApp {
+  id: string;
+  app_key: string;
+  display_name: string;
+  executable_path: string;
+  aliases: string[];
+  added_by?: string;
+  created_at?: string;
+}
+
+export interface FreeToolDefinition {
+  id: string;
+  name: string;
+  requires_key: boolean;
+  key_slot?: string;
+  category: string;
+}
+
+export interface FreeApiKeySlotStatus {
+  slot: string;
+  label: string;
+  hint: string;
+  configured: boolean;
+  masked?: string | null;
+}
+
+export interface FreeToolsCatalogResponse {
+  tools: FreeToolDefinition[];
+  key_slots: FreeApiKeySlotStatus[];
+}
+
+export interface AIRouteDecision {
+  selected_model: string;
+  display_name: string;
+  route_category: string;
+  reason: string;
+  admitted: boolean;
+  admission_note?: string | null;
+  requires_confirmation: boolean;
+  capabilities?: string[];
+  hardware_tier?: string;
+  permissions_used: string[];
 }
 
 export interface Level2Suggestion {
@@ -360,6 +607,9 @@ export interface ResourceMetrics {
   status: 'normal' | 'constrained' | 'critical';
   active_tasks_count: number;
   can_start_heavy_task: boolean;
+  hardware_tier?: 'compact' | 'balanced' | 'workstation';
+  hardware_tier_label?: string;
+  recommended_max_model_gb?: number;
   timestamp: number;
 }
 
@@ -382,6 +632,7 @@ export interface AIModelCatalogItem {
   min_ram_gb: number;
   is_experimental: boolean;
   warning_message?: string | null;
+  capabilities?: string[];
   is_installed: boolean;
   size_gb?: number | null;
   parameter_size?: string;
@@ -419,6 +670,7 @@ export interface AIProviderStatus {
 export interface NexusBridge {
   system: {
     getSessionToken?: () => Promise<string | null>;
+    getBackendUrl?: () => Promise<string | null>;
     getHealth: () => Promise<any>;
     getMetrics: () => Promise<any>;
     exitApp: () => void;
@@ -429,11 +681,14 @@ export interface NexusBridge {
     readClipboardText?: () => Promise<string>;
     pickFileAndRead?: () => Promise<{ name?: string; path?: string; content?: string; truncated?: boolean; error?: string } | null>;
     pickFolder?: () => Promise<string | null>;
+    pickExecutable?: () => Promise<{ displayName?: string; executablePath?: string; error?: string } | null>;
+    openModelsFolder?: () => Promise<string>;
+    importGgufModel?: () => Promise<{ fileName?: string; destPath?: string; error?: string } | null>;
   };
   companion: {
     onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
-    setExpanded?: (expanded: boolean) => void;
+    setExpanded?: (opts: boolean | { expanded: boolean; width?: number; height?: number }) => void;
     close?: () => void;
     reportBackgroundTask?: (task: BackgroundTaskState) => void;
   };

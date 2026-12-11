@@ -6,6 +6,7 @@ import {
   FolderGit2,
   FolderOpen,
   Plus,
+  Search,
   Send,
   Sparkles,
   X
@@ -14,7 +15,8 @@ import { api } from '../../services/api';
 import {
   Project,
   WorkspaceFileEntry,
-  WorkspaceFileReadResponse
+  WorkspaceFileReadResponse,
+  WorkspaceIntelligenceResponse
 } from '../../types';
 
 interface ProjectListProps {
@@ -36,6 +38,8 @@ export const ProjectList: React.FC<ProjectListProps> = ({
   // Read-only local project folder helper
   const [folderPath, setFolderPath] = useState('');
   const [files, setFiles] = useState<WorkspaceFileEntry[]>([]);
+  const [intelligence, setIntelligence] = useState<WorkspaceIntelligenceResponse | null>(null);
+  const [symbolQuery, setSymbolQuery] = useState('');
   const [selectedFile, setSelectedFile] = useState<WorkspaceFileReadResponse | null>(null);
   const [codeQuestion, setCodeQuestion] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
@@ -66,14 +70,30 @@ export const ProjectList: React.FC<ProjectListProps> = ({
     setLoadingFolder(true);
     setSelectedFile(null);
     try {
-      const tree = await api.workspace.tree(pathToOpen.trim());
+      const [tree, intel] = await Promise.all([
+        api.workspace.tree(pathToOpen.trim()),
+        api.workspace.intelligence(pathToOpen.trim(), symbolQuery),
+      ]);
       setFolderPath(tree.root_path);
       setFiles(tree.files);
+      setIntelligence(intel);
     } catch (err: any) {
       setFolderError(err.message || 'Could not inspect folder.');
       setFiles([]);
+      setIntelligence(null);
     } finally {
       setLoadingFolder(false);
+    }
+  };
+
+  const handleSymbolSearch = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!folderPath) return;
+    try {
+      const intel = await api.workspace.intelligence(folderPath, symbolQuery);
+      setIntelligence(intel);
+    } catch (err: any) {
+      setFolderError(err.message || 'Code search failed.');
     }
   };
 
@@ -186,6 +206,67 @@ export const ProjectList: React.FC<ProjectListProps> = ({
             <p className="text-xs text-red-300 bg-red-500/10 border border-red-500/25 rounded-lg px-3 py-2">
               {folderError}
             </p>
+          )}
+
+          {intelligence && (
+            <div className="rounded-xl bg-[#0B0D12] border border-white/[0.07] p-3 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-1.5 flex-wrap">
+                  <span className="text-[11px] font-semibold text-slate-200">
+                    {intelligence.folder_name} ({intelligence.file_count} files{intelligence.truncated ? '+' : ''})
+                  </span>
+                  {intelligence.detected_stack.map((s) => (
+                    <span key={s} className="text-[10px] px-2 py-0.5 rounded bg-cyan-500/10 border border-cyan-500/25 text-cyan-200">
+                      {s}
+                    </span>
+                  ))}
+                </div>
+
+                <form onSubmit={handleSymbolSearch} className="flex items-center gap-1.5">
+                  <div className="relative">
+                    <Search className="w-3 h-3 text-slate-500 absolute left-2.5 top-1/2 -translate-y-1/2" />
+                    <input
+                      type="text"
+                      value={symbolQuery}
+                      onChange={(e) => setSymbolQuery(e.target.value)}
+                      placeholder="Search code / symbol..."
+                      className="h-7 pl-7 pr-2.5 rounded-lg bg-[#131722] border border-white/[0.08] text-[11px] text-slate-200 focus:outline-none w-48"
+                    />
+                  </div>
+                  <button
+                    type="submit"
+                    className="h-7 px-2.5 rounded-lg bg-white/[0.08] hover:bg-white/[0.14] text-[11px] text-slate-200"
+                  >
+                    Find
+                  </button>
+                </form>
+              </div>
+
+              {intelligence.matches.length > 0 && (
+                <div className="space-y-1 max-h-28 overflow-y-auto">
+                  {intelligence.matches.map((m, idx) => (
+                    <button
+                      key={`${m.path}-${m.line}-${idx}`}
+                      type="button"
+                      onClick={() => void handleSelectFile(m.path)}
+                      className="w-full text-left px-2.5 py-1 rounded bg-white/[0.03] hover:bg-white/[0.07] text-[11px] font-mono text-slate-300 flex items-center gap-2 truncate"
+                    >
+                      <span className="text-cyan-300 shrink-0">{m.path}:{m.line}</span>
+                      <span className="truncate text-slate-400">{m.snippet}</span>
+                    </button>
+                  ))}
+                </div>
+              )}
+
+              {intelligence.readme_preview && !symbolQuery && (
+                <details className="text-[11px] text-slate-400">
+                  <summary className="cursor-pointer text-slate-300 font-medium">README Overview</summary>
+                  <pre className="mt-1.5 whitespace-pre-wrap text-[11px] text-slate-400 bg-black/30 p-2 rounded-lg max-h-28 overflow-y-auto">
+                    {intelligence.readme_preview}
+                  </pre>
+                </details>
+              )}
+            </div>
           )}
 
           {files.length > 0 && (

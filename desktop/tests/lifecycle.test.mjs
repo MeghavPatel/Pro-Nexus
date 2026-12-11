@@ -46,4 +46,11 @@ test('Electron main.ts enforces clean quit on window close, companion:close, and
   const sandboxMatches = mainSrc.match(/sandbox:\s*true/g) || [];
   assert.ok(sandboxMatches.length >= 2, 'Both mainWindow and companionWindow must keep sandbox: true');
   assert.ok(mainSrc.includes('isTrustedRendererFrame(event)'), 'IPC handlers must enforce trusted frame origin');
+
+  // Single-instance guard and dynamic backend URL bridge must prevent port-8765 token mismatch
+  assert.ok(mainSrc.includes('requestSingleInstanceLock()'), 'Electron must enforce single-instance lock');
+  assert.ok(preloadSrc.includes("ipcRenderer.invoke('system:backend-url')"), 'preload.ts must expose getBackendUrl');
+  const pmSrc = fs.readFileSync(path.join(desktopRoot, 'src', 'processManager.ts'), 'utf8');
+  assert.ok(pmSrc.includes('findAvailablePort('), 'ProcessManager must fall back to free port if 8765 is occupied');
+  assert.ok(pmSrc.includes("'X-NEXUS-Token': sessionToken"), 'ProcessManager must verify token before settling readiness');
 });

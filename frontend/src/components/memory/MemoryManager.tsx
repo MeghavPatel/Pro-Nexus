@@ -6,8 +6,10 @@ import {
   Database,
   Edit2,
   Plus,
+  RefreshCw,
   Search,
   ShieldAlert,
+  Sparkles,
   Square,
   StickyNote,
   Trash2,
@@ -29,6 +31,9 @@ export const MemoryManager: React.FC = () => {
   const [newCategory, setNewCategory] = useState<MemoryItem['category']>('personal_preference');
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingContent, setEditingContent] = useState('');
+  const [useSemantic, setUseSemantic] = useState(true);
+  const [retrievalInfo, setRetrievalInfo] = useState<{ mode: string; reason: string; semantic: boolean } | null>(null);
+  const [indexing, setIndexing] = useState(false);
   const [notice, setNotice] = useState<{ text: string; tone: 'warn' | 'error' } | null>(null);
 
   // Notes, To-Dos & Visible Reminders state
@@ -50,8 +55,34 @@ export const MemoryManager: React.FC = () => {
 
   const loadMemories = async () => {
     const cat = selectedCategory === 'all' ? undefined : selectedCategory;
-    const data = await api.memory.list(cat, undefined, searchQuery);
-    setMemories(data);
+    try {
+      const res = await api.memory.searchHybrid(searchQuery, cat, undefined, useSemantic);
+      setMemories(res.results);
+      setRetrievalInfo({
+        mode: res.retrieval_mode,
+        reason: res.decision_reason,
+        semantic: res.semantic_active,
+      });
+    } catch (_) {
+      const data = await api.memory.list(cat, undefined, searchQuery);
+      setMemories(data);
+    }
+  };
+
+  const handleIndexSemantic = async () => {
+    setIndexing(true);
+    try {
+      const res = await api.memory.indexActive();
+      showTempNotice(
+        `Indexed ${res.indexed} of ${res.total} active memories locally${res.skipped > 0 ? ` (${res.skipped} skipped / offline)` : ''}.`,
+        'warn'
+      );
+      await loadMemories();
+    } catch (err: any) {
+      showTempNotice(err.message || 'Semantic indexing unavailable while Ollama is offline.', 'error');
+    } finally {
+      setIndexing(false);
+    }
   };
 
   const loadNotes = async () => {
@@ -66,7 +97,7 @@ export const MemoryManager: React.FC = () => {
     } else {
       void loadNotes();
     }
-  }, [section, selectedCategory, searchQuery, noteFilter]);
+  }, [section, selectedCategory, searchQuery, useSemantic, noteFilter]);
 
   const showTempNotice = (text: string, tone: 'warn' | 'error' = 'warn') => {
     setNotice({ text, tone });
@@ -170,14 +201,26 @@ export const MemoryManager: React.FC = () => {
           </div>
 
           {section === 'memory' && (
-            <button
-              type="button"
-              onClick={() => setShowAddModal(true)}
-              className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-200 hover:bg-white text-slate-950 font-semibold text-xs transition-colors"
-            >
-              <Plus className="w-3.5 h-3.5" />
-              <span>Add Memory</span>
-            </button>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={() => void handleIndexSemantic()}
+                disabled={indexing}
+                className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-[#131722] hover:bg-[#191E2C] border border-white/[0.08] text-xs text-slate-200 transition-colors"
+                title="Generate local Nomic embeddings for active memories"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 text-cyan-300 ${indexing ? 'animate-spin' : ''}`} />
+                <span>{indexing ? 'Indexing...' : 'Sync Vectors'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowAddModal(true)}
+                className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-lg bg-slate-200 hover:bg-white text-slate-950 font-semibold text-xs transition-colors"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                <span>Add Memory</span>
+              </button>
+            </div>
           )}
         </div>
 
@@ -209,10 +252,24 @@ export const MemoryManager: React.FC = () => {
                   type="text"
                   value={searchQuery}
                   onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search remembered items..."
+                  placeholder="Hybrid search (FTS5 + Nomic meaning)..."
                   className="w-full h-9 pl-9 pr-3 rounded-lg bg-[#131722] border border-white/[0.08] text-xs text-slate-200 placeholder:text-slate-500 focus:outline-none focus:border-white/25"
                 />
               </div>
+
+              <button
+                type="button"
+                onClick={() => setUseSemantic((prev) => !prev)}
+                className={`flex items-center gap-1.5 px-2.5 h-9 rounded-lg text-[11px] font-medium border transition-colors ${
+                  useSemantic
+                    ? 'bg-violet-500/15 border-violet-400/35 text-violet-200'
+                    : 'bg-[#131722] border-white/[0.08] text-slate-400'
+                }`}
+                title="Toggle hybrid semantic vector retrieval"
+              >
+                <Sparkles className="w-3 h-3" />
+                <span>{useSemantic ? 'Hybrid ON' : 'FTS5 Only'}</span>
+              </button>
 
               <div className="flex items-center gap-1 flex-wrap">
                 {categories.map((cat) => (
@@ -231,6 +288,14 @@ export const MemoryManager: React.FC = () => {
                 ))}
               </div>
             </div>
+
+            {retrievalInfo && searchQuery.trim() && (
+              <div className="flex items-center justify-between gap-2 px-3 py-1.5 rounded-lg bg-white/[0.03] border border-white/[0.06] text-[11px] text-slate-400">
+                <span>
+                  Mode: <strong className="text-slate-200">{retrievalInfo.mode}</strong> — {retrievalInfo.reason}
+                </span>
+              </div>
+            )}
 
             {memories.length === 0 ? (
               <div className="nexus-card rounded-xl p-10 text-center space-y-2">
@@ -255,6 +320,15 @@ export const MemoryManager: React.FC = () => {
                           <span className="text-[10px] font-mono px-2 py-0.5 rounded bg-white/[0.05] text-slate-400 border border-white/[0.07]">
                             {item.category}
                           </span>
+                          {item.matched_via && item.matched_via !== 'list' && (
+                            <span
+                              className="text-[10px] font-mono px-2 py-0.5 rounded bg-cyan-500/10 text-cyan-200 border border-cyan-500/25"
+                              title={item.decision_reason || ''}
+                            >
+                              {item.matched_via}
+                              {typeof item.score === 'number' ? ` · ${item.score.toFixed(2)}` : ''}
+                            </span>
+                          )}
                           <span className="text-[10px] text-slate-500">source: {item.source}</span>
                         </div>
 

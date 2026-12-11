@@ -8,6 +8,7 @@ import {
   Menu,
   nativeImage,
   screen,
+  shell,
   Tray,
 } from 'electron';
 import crypto from 'crypto';
@@ -387,12 +388,19 @@ ipcMain.handle('system:session-token', (event) => {
   return SESSION_TOKEN;
 });
 
+ipcMain.handle('system:backend-url', (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC backend URL request');
+  }
+  return processMgr.getBackendBaseUrl();
+});
+
 ipcMain.handle('system:health', async (event) => {
   if (!isTrustedRendererFrame(event)) {
     throw new Error('Unauthorized IPC request');
   }
   try {
-    const res = await fetch('http://127.0.0.1:8765/api/system/health');
+    const res = await fetch(`${processMgr.getBackendBaseUrl()}/api/system/health`);
     return await res.json();
   } catch (err: any) {
     return { status: 'offline', error: err.message };
@@ -404,7 +412,7 @@ ipcMain.handle('system:metrics', async (event) => {
     throw new Error('Unauthorized IPC request');
   }
   try {
-    const res = await fetch('http://127.0.0.1:8765/api/resources/metrics', {
+    const res = await fetch(`${processMgr.getBackendBaseUrl()}/api/resources/metrics`, {
       headers: { 'X-NEXUS-Token': SESSION_TOKEN },
     });
     return await res.json();
@@ -476,6 +484,95 @@ ipcMain.handle('dialog:pick-folder', async (event) => {
   return result.filePaths[0];
 });
 
+ipcMain.handle('dialog:pick-executable', async (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC executable picker request');
+  }
+  const owner = BrowserWindow.fromWebContents(event.sender) || mainWindow || undefined;
+  const opts: Electron.OpenDialogOptions = {
+    title: 'Select Application (.exe or Shortcut) for NEXUS Allowlist',
+    properties: ['openFile'],
+    filters: [{ name: 'Windows Applications', extensions: ['exe', 'lnk'] }],
+  };
+  const result = owner
+    ? await dialog.showOpenDialog(owner, opts)
+    : await dialog.showOpenDialog(opts);
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+  const chosen = result.filePaths[0];
+  let exePath = chosen;
+  if (chosen.toLowerCase().endsWith('.lnk')) {
+    try {
+      const linkInfo = shell.readShortcutLink(chosen);
+      if (linkInfo?.target) {
+        exePath = linkInfo.target;
+      }
+    } catch (_) {}
+  }
+  if (!exePath.toLowerCase().endsWith('.exe')) {
+    return { error: 'Please select a local .exe executable or shortcut pointing to an .exe.' };
+  }
+  const baseName = path.basename(chosen, path.extname(chosen));
+  return {
+    displayName: baseName,
+    executablePath: exePath,
+  };
+});
+
+ipcMain.handle('system:open-models-folder', async (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC models folder request');
+  }
+  const modelsDir = path.join(ROOT_DIR, 'backend', 'models');
+  fs.mkdirSync(modelsDir, { recursive: true });
+  await shell.openPath(modelsDir);
+  return modelsDir;
+});
+
+ipcMain.handle('dialog:import-gguf', async (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC GGUF import request');
+  }
+  const owner = BrowserWindow.fromWebContents(event.sender) || mainWindow || undefined;
+  const opts: Electron.OpenDialogOptions = {
+    title: 'Select Downloaded .gguf AI Model',
+    properties: ['openFile'],
+    filters: [{ name: 'GGUF AI Models', extensions: ['gguf'] }],
+  };
+  const result = owner
+    ? await dialog.showOpenDialog(owner, opts)
+    : await dialog.showOpenDialog(opts);
+
+  if (result.canceled || result.filePaths.length === 0) {
+    return null;
+  }
+
+  const srcPath = result.filePaths[0];
+  const fd = fs.openSync(srcPath, 'r');
+  try {
+    const hdr = Buffer.alloc(4);
+    const bytesRead = fs.readSync(fd, hdr, 0, 4, 0);
+    if (bytesRead < 4 || hdr.toString('ascii') !== 'GGUF') {
+      return { error: 'Selected file is not a valid GGUF model (missing GGUF header).' };
+    }
+  } finally {
+    fs.closeSync(fd);
+  }
+
+  const modelsDir = path.join(ROOT_DIR, 'backend', 'models');
+  fs.mkdirSync(modelsDir, { recursive: true });
+  const destPath = path.join(modelsDir, path.basename(srcPath));
+  if (path.resolve(srcPath).toLowerCase() !== path.resolve(destPath).toLowerCase()) {
+    fs.copyFileSync(srcPath, destPath);
+  }
+  return {
+    fileName: path.basename(destPath),
+    destPath,
+  };
+});
+
 ipcMain.on('app:exit', async (event) => {
   if (!isTrustedRendererFrame(event)) return;
   if (isExplicitQuitting) return;
@@ -520,14 +617,39 @@ ipcMain.on('companion:toggle', (event) => {
   }
 });
 
-ipcMain.on('companion:resize', (event, expanded: unknown) => {
+ipcMain.on('companion:resize', (event, rawArg: unknown) => {
   if (!isTrustedRendererFrame(event)) return;
-  if (typeof expanded !== 'boolean') return;
   if (!companionWindow || companionWindow.isDestroyed()) return;
 
+  let expanded = false;
+  let reqWidth = 272;
+  let reqHeight = 60;
+  if (typeof rawArg === 'boolean') {
+    expanded = rawArg;
+    reqWidth = expanded ? 380 : 272;
+    reqHeight = expanded ? 176 : 60;
+  } else if (rawArg && typeof rawArg === 'object') {
+    const obj = rawArg as { expanded?: unknown; width?: unknown; height?: unknown };
+    expanded = Boolean(obj.expanded);
+    reqWidth =
+      typeof obj.width === 'number' && Number.isFinite(obj.width)
+        ? Math.max(272, Math.min(440, Math.round(obj.width)))
+        : expanded
+        ? 380
+        : 272;
+    reqHeight =
+      typeof obj.height === 'number' && Number.isFinite(obj.height)
+        ? Math.max(60, Math.min(380, Math.round(obj.height)))
+        : expanded
+        ? 176
+        : 60;
+  } else {
+    return;
+  }
+
   const { width } = screen.getPrimaryDisplay().workAreaSize;
-  const targetWidth = expanded ? 364 : 272;
-  const targetHeight = expanded ? 156 : 60;
+  const targetWidth = expanded ? reqWidth : 272;
+  const targetHeight = expanded ? reqHeight : 60;
   const x = Math.round((width - targetWidth) / 2);
 
   companionWindow.setResizable(true);
@@ -590,8 +712,19 @@ ipcMain.on('companion:action', (event, rawData: unknown) => {
   }
 });
 
+// Single-instance guard so relaunching NEXUS focuses the active window instead of spawning conflicting backends
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+} else {
+  app.on('second-instance', () => {
+    void enterMainMode();
+  });
+}
+
 // App Lifecycle
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   Menu.setApplicationMenu(null);
   await processMgr.startBackend(ROOT_DIR, SESSION_TOKEN);
   await createMainWindow();

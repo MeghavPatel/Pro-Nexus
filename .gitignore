@@ -63,6 +63,8 @@ ehthumbs.db
 
 # Ollama Local Binaries & Model Runner Executables
 olama/
+backend/models/*.gguf
+*.gguf
 *.exe
 *.dll
 *.dylib

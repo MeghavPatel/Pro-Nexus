@@ -10,7 +10,7 @@ import { ResearchView } from './components/research/ResearchView';
 import { ActionLogView } from './components/actions/ActionLogView';
 import { SettingsView } from './components/settings/SettingsView';
 import { DynamicIsland } from './components/companion/DynamicIsland';
-import { Bell } from 'lucide-react';
+import { AlertTriangle, Bell, ShieldAlert, X } from 'lucide-react';
 import {
   AIModelCatalogItem,
   AIModelCatalogResponse,
@@ -94,6 +94,7 @@ export const App: React.FC = () => {
   const [providerStatus, setProviderStatus] = useState<AIProviderStatus | null>(null);
   const [catalog, setCatalog] = useState<AIModelCatalogItem[]>(FALLBACK_CHAT_MODELS);
   const [selectedModel, setSelectedModel] = useState<string>('gemma3:1b');
+  const [autoRouting, setAutoRouting] = useState<boolean>(true);
   const [confirmedRestrictedModels, setConfirmedRestrictedModels] = useState<Record<string, boolean>>({});
   const [pendingConfirmModel, setPendingConfirmModel] = useState<AIModelCatalogItem | null>(null);
   const [switchError, setSwitchError] = useState<string | null>(null);
@@ -284,7 +285,7 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="w-screen h-screen flex bg-[#0B0D12] text-slate-100 overflow-hidden">
+    <div className="w-screen h-screen flex nexus-surface text-slate-100 overflow-hidden">
       {/* Left Navigation + FTS5 History Sidebar */}
       <Sidebar
         activeTab={activeTab}
@@ -315,10 +316,28 @@ export const App: React.FC = () => {
           providerStatus={providerStatus}
           catalog={catalog}
           selectedModel={selectedModel}
+          autoRouting={autoRouting}
+          onToggleAutoRouting={() => setAutoRouting((prev) => !prev)}
           isBusy={isBusy}
           confirmedRestrictedModels={confirmedRestrictedModels}
-          onSelectModel={(m) => void handleSelectModel(m)}
+          onSelectModel={(m) => {
+            setAutoRouting(false);
+            void handleSelectModel(m);
+          }}
+          onRefreshModels={() => void refreshMetadata(true)}
         />
+
+        {switchError && (
+          <div className="px-4 py-2 bg-red-500/15 border-b border-red-500/30 flex items-center justify-between gap-2 text-xs text-red-200 shrink-0">
+            <span className="flex items-center gap-2">
+              <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+              {switchError}
+            </span>
+            <button type="button" onClick={() => setSwitchError(null)} className="text-red-300 hover:text-white">
+              <X className="w-3.5 h-3.5" />
+            </button>
+          </div>
+        )}
 
         {dueReminders.length > 0 && (
           <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/25 flex items-center justify-between gap-3 text-xs text-amber-200 shrink-0">
@@ -360,9 +379,10 @@ export const App: React.FC = () => {
                 providerStatus={providerStatus}
                 catalog={catalog}
                 selectedModel={selectedModel}
+                autoRouting={autoRouting}
                 confirmedRestrictedModels={confirmedRestrictedModels}
-                pendingConfirmModel={pendingConfirmModel}
-                switchError={switchError}
+                pendingConfirmModel={null}
+                switchError={null}
                 onDismissSwitchError={() => setSwitchError(null)}
                 onCancelConfirmModel={() => setPendingConfirmModel(null)}
                 onConfirmRestrictedModel={() => void handleConfirmRestricted()}
@@ -412,6 +432,50 @@ export const App: React.FC = () => {
           />
         </div>
       </div>
+
+      {/* Global Restricted Model Confirmation Modal (works from ANY tab) */}
+      {pendingConfirmModel && (
+        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
+          <div className="max-w-md w-full rounded-2xl bg-[#131722] border border-amber-500/40 shadow-2xl p-5 space-y-4">
+            <div className="flex items-start gap-3">
+              <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+                <ShieldAlert className="w-5 h-5" />
+              </div>
+              <div className="space-y-1">
+                <h3 className="text-sm font-semibold text-slate-100">
+                  Confirm Restricted Model: {pendingConfirmModel.display_name}
+                </h3>
+                <p className="text-xs text-slate-400 leading-relaxed">
+                  {pendingConfirmModel.warning_message ||
+                    'This model consumes substantial RAM and runs slower on integrated graphics.'}
+                </p>
+              </div>
+            </div>
+
+            <div className="rounded-xl bg-[#0B0D12] border border-white/[0.08] p-3 text-[11.5px] text-slate-400 space-y-1">
+              <div>• Minimum Available RAM: <span className="text-amber-300 font-mono">{pendingConfirmModel.min_ram_gb.toFixed(1)} GB</span></div>
+              <div>• Single-Model Residence: Active local model will swap cleanly.</div>
+            </div>
+
+            <div className="flex items-center justify-end gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingConfirmModel(null)}
+                className="px-3.5 py-1.5 rounded-lg border border-white/10 text-xs text-slate-300 hover:bg-white/[0.06]"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                onClick={() => void handleConfirmRestricted()}
+                className="px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold"
+              >
+                Enable {pendingConfirmModel.display_name}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 };

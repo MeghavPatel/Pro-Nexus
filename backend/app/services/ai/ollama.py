@@ -24,6 +24,8 @@ from app.services.ai.registry import (
     DEFAULT_CHAT_MODEL,
     MODEL_REGISTRY,
     ConfirmationRequiredError,
+    ModelSpec,
+    build_custom_model_spec,
     validate_chat_model,
     inject_system_prompt,
 )
@@ -208,6 +210,8 @@ class OllamaAIProvider(BaseAIProvider):
             details = m.get("details", {})
 
             spec = MODEL_REGISTRY.get(tag)
+            custom_spec = build_custom_model_spec(tag, size_gb=size_gb) if spec is None else None
+            eff_spec = spec or custom_spec
             role = spec.role if spec else TAG_TO_ROLE_MAP.get(tag, "unassigned")
 
             family = details.get("family", "")
@@ -225,9 +229,9 @@ class OllamaAIProvider(BaseAIProvider):
 
             discovered.append({
                 "name": tag,
-                "display_name": spec.display_name if spec else tag,
+                "display_name": eff_spec.display_name,
                 "role": role,
-                "role_label": spec.role_label if spec else "Unassigned",
+                "role_label": eff_spec.role_label,
                 "size_gb": size_gb,
                 "size_bytes": size_bytes,
                 "family": family,
@@ -237,11 +241,11 @@ class OllamaAIProvider(BaseAIProvider):
                 "digest": digest,
                 "is_installed": True,
                 "is_loaded": (tag == self._nexus_managed_model),
-                "is_chat_allowed": spec.is_chat_allowed if spec else False,
-                "requires_confirmation": spec.requires_confirmation if spec else False,
-                "min_ram_gb": spec.min_ram_gb if spec else 2.0,
-                "is_experimental": spec.is_experimental if spec else False,
-                "warning_message": spec.warning_message if spec else None,
+                "is_chat_allowed": eff_spec.is_chat_allowed,
+                "requires_confirmation": eff_spec.requires_confirmation,
+                "min_ram_gb": eff_spec.min_ram_gb,
+                "is_experimental": eff_spec.is_experimental,
+                "warning_message": eff_spec.warning_message,
                 "is_mock": False,
                 "provider": "ollama",
                 "status": "ready_local"
@@ -325,7 +329,9 @@ class OllamaAIProvider(BaseAIProvider):
         running_map = {m["name"]: m for m in running_models}
 
         catalog: List[Dict[str, Any]] = []
+        seen: set[str] = set()
         for tag, spec in MODEL_REGISTRY.items():
+            seen.add(tag)
             inst = installed_map.get(tag)
             run = running_map.get(tag)
             is_resident = run is not None
@@ -343,9 +349,40 @@ class OllamaAIProvider(BaseAIProvider):
                 "min_ram_gb": spec.min_ram_gb,
                 "is_experimental": spec.is_experimental,
                 "warning_message": spec.warning_message,
+                "capabilities": list(spec.capabilities),
                 "is_installed": inst is not None,
                 "size_gb": inst["size_gb"] if inst else None,
                 "parameter_size": inst.get("parameter_size", "") if inst else "",
+                "is_resident": is_resident,
+                "is_loaded": (tag == self._nexus_managed_model),
+                "ownership": ownership,
+                "is_selected": (tag == self._selected_model),
+                "provider": "ollama",
+                "is_mock": False,
+            })
+
+        for tag, inst in installed_map.items():
+            if tag in seen:
+                continue
+            run = running_map.get(tag)
+            is_resident = run is not None
+            ownership = run.get("ownership") if run else (
+                "nexus_managed" if tag == self._nexus_managed_model else None
+            )
+            catalog.append({
+                "name": tag,
+                "display_name": inst["display_name"],
+                "role": inst["role"],
+                "role_label": inst["role_label"],
+                "is_chat_allowed": inst["is_chat_allowed"],
+                "requires_confirmation": inst["requires_confirmation"],
+                "min_ram_gb": inst["min_ram_gb"],
+                "is_experimental": inst.get("is_experimental", False),
+                "warning_message": inst.get("warning_message"),
+                "capabilities": list(build_custom_model_spec(tag, size_gb=inst.get("size_gb")).capabilities),
+                "is_installed": True,
+                "size_gb": inst.get("size_gb"),
+                "parameter_size": inst.get("parameter_size", ""),
                 "is_resident": is_resident,
                 "is_loaded": (tag == self._nexus_managed_model),
                 "ownership": ownership,
@@ -441,6 +478,27 @@ class OllamaAIProvider(BaseAIProvider):
         except Exception:
             return False
 
+    async def _validate_with_installed(
+        self,
+        model_name: Optional[str],
+        is_explicit_confirmation: bool = False,
+        installed_models: Optional[List[Dict[str, Any]]] = None,
+    ) -> ModelSpec:
+        target = (model_name or "").strip() or DEFAULT_CHAT_MODEL
+        if target in MODEL_REGISTRY:
+            return validate_chat_model(target, is_explicit_confirmation=is_explicit_confirmation)
+        mods = installed_models if installed_models is not None else await self.list_models()
+        discovered = {
+            m["name"]: build_custom_model_spec(m["name"], size_gb=m.get("size_gb"))
+            for m in mods
+            if isinstance(m, dict) and m.get("name")
+        }
+        return validate_chat_model(
+            target,
+            is_explicit_confirmation=is_explicit_confirmation,
+            discovered_specs=discovered,
+        )
+
     async def switch_model(
         self,
         model_name: str,
@@ -448,18 +506,23 @@ class OllamaAIProvider(BaseAIProvider):
     ) -> Dict[str, Any]:
         """
         Safely switch the selected chat model:
-        1. Validates model against allowlist and confirmation gate.
+        1. Validates model against allowlist (or verified installed Ollama models) and confirmation gate.
         2. Rejects switching if generation is currently active.
         3. Verifies model is installed locally (if Ollama is available; never auto-downloads).
         4. Unloads prior NEXUS-managed model if needed (never unloads external models).
         """
-        spec = validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        avail = await self.is_available()
+        installed = await self.list_models() if avail else []
+        spec = await self._validate_with_installed(
+            model_name,
+            is_explicit_confirmation=is_explicit_confirmation,
+            installed_models=installed,
+        )
         await self._acquire_generation_lock(spec.tag)
         try:
-            if not await self.is_available():
+            if not avail:
                 raise ConnectionError(f"Local Ollama daemon is unreachable at {self.base_url}")
 
-            installed = await self.list_models()
             installed_names = {m["name"] for m in installed}
             if spec.tag not in installed_names:
                 raise FileNotFoundError(
@@ -531,7 +594,7 @@ class OllamaAIProvider(BaseAIProvider):
         Synchronous non-streaming generation via Ollama /api/chat.
         Enforces allowlist validation, concurrency lock, ownership tracking, and zero prompt logging.
         """
-        spec = self._validate_phase_2_4_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        spec = await self._validate_with_installed(model_name, is_explicit_confirmation=is_explicit_confirmation)
         target_model = spec.tag
 
         await self._acquire_generation_lock(target_model)
@@ -623,7 +686,7 @@ class OllamaAIProvider(BaseAIProvider):
         Progressive asynchronous streaming from Ollama /api/chat.
         Enforces allowlist validation, concurrency lock, ownership isolation, and clean upstream closure.
         """
-        spec = self._validate_phase_2_4_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        spec = await self._validate_with_installed(model_name, is_explicit_confirmation=is_explicit_confirmation)
         target_model = spec.tag
 
         await self._acquire_generation_lock(target_model)

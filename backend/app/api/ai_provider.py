@@ -12,7 +12,44 @@ import json
 import asyncio
 from app.services.ai.base import BaseAIProvider
 from app.services.ai.factory import AIProviderFactory
-from app.services.ai.registry import ConfirmationRequiredError, validate_chat_model
+from app.services.ai.benchmarks import (
+    TASK_DEFINITIONS,
+    compute_auto_task_assignments,
+    load_saved_benchmarks,
+    load_task_assignments,
+    run_local_model_benchmarks,
+    save_task_assignments,
+)
+from app.services.ai.registry import (
+    ConfirmationRequiredError,
+    MODEL_REGISTRY,
+    ModelSpec,
+    build_custom_model_spec,
+    validate_chat_model,
+)
+from app.services.ai.task_router import recommend_model_route
+
+async def _validate_request_model(model_name: Optional[str], is_explicit_confirmation: bool = False) -> ModelSpec:
+    target = (model_name or "").strip()
+    if not target or target in MODEL_REGISTRY:
+        return validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+
+    # Check active provider's locally discovered custom models (.gguf or installed Ollama tags)
+    try:
+        cat = await provider.get_catalog_status()
+        discovered = {
+            m["name"]: build_custom_model_spec(m["name"], size_gb=m.get("size_gb"))
+            for m in cat.get("models", [])
+            if isinstance(m, dict) and m.get("name") and m.get("is_installed")
+        }
+    except Exception:
+        discovered = {}
+
+    return validate_chat_model(
+        model_name,
+        is_explicit_confirmation=is_explicit_confirmation,
+        discovered_specs=discovered,
+    )
 from app.services.resource_mgr import ResourceManager
 
 router = APIRouter(prefix="/api/ai", tags=["AI Provider"])
@@ -47,6 +84,23 @@ class ProviderModeRequest(BaseModel):
     mode: str  # "auto", "embedded", "ollama", "mock"
 
 
+class RouteDecisionRequest(BaseModel):
+    prompt: str = ""
+    current_model: str = "gemma3:1b"
+    auto_routing: bool = True
+    active_tab: str = "chat"
+    has_code_context: bool = False
+
+
+class BenchmarkRunRequest(BaseModel):
+    model_names: Optional[List[str]] = None
+
+
+class TaskAssignmentsRequest(BaseModel):
+    mode: str = "auto"  # "auto" | "manual"
+    assignments: Optional[Dict[str, str]] = None
+
+
 class DynamicAIProviderProxy(BaseAIProvider):
     """
     Transparent proxy exposing the active AI provider (Ollama, Embedded GGUF, or Mock).
@@ -55,6 +109,48 @@ class DynamicAIProviderProxy(BaseAIProvider):
     """
     def __init__(self, provider_factory: AIProviderFactory):
         self._factory = provider_factory
+        self._preferred_selected_model: Optional[str] = None
+
+    async def _resolve_provider_for_model(self, model_name: Optional[str]) -> BaseAIProvider:
+        if self._factory.mode in ("mock", "ollama", "embedded"):
+            return await self._factory.get_active_provider()
+
+        target = (model_name or "").strip() or "gemma3:1b"
+        ollama = self._factory.ollama_provider
+        embedded = self._factory.embedded_provider
+
+        ollama_avail = await ollama.is_available()
+        embedded_avail = await embedded.is_available()
+
+        if target.startswith("gguf:") and embedded_avail:
+            return embedded
+
+        if ollama_avail:
+            try:
+                ollama_models = await ollama.list_models()
+                ollama_names = {m.get("name") for m in ollama_models if isinstance(m, dict)}
+                if target in ollama_names:
+                    return ollama
+            except Exception:
+                pass
+
+        if embedded_avail and embedded._resolve_model(target) is not None:
+            return embedded
+
+        return await self._factory.get_active_provider()
+
+    async def _enforce_single_residence_before(self, target_prov: BaseAIProvider) -> None:
+        if self._factory.mode != "auto":
+            return
+        ollama = self._factory.ollama_provider
+        embedded = self._factory.embedded_provider
+        if target_prov is ollama and embedded.loaded_model is not None:
+            await embedded.shutdown()
+        elif target_prov is embedded and getattr(ollama, "_nexus_managed_model", None):
+            try:
+                await ollama.unload_model(ollama._nexus_managed_model)
+            except Exception:
+                pass
 
     def _sync_owner(self) -> BaseAIProvider:
         if self._factory.mode == "mock":
@@ -105,17 +201,93 @@ class DynamicAIProviderProxy(BaseAIProvider):
         return await active.detect_hardware()
 
     async def list_models(self) -> List[Dict[str, Any]]:
-        active = await self._factory.get_active_provider()
-        return await active.list_models()
+        if self._factory.mode in ("mock", "ollama", "embedded"):
+            active = await self._factory.get_active_provider()
+            return await active.list_models()
+        cat = await self.get_catalog_status()
+        return [m for m in cat.get("models", []) if m.get("is_installed")]
 
     async def get_catalog_status(self) -> Dict[str, Any]:
-        active = await self._factory.get_active_provider()
-        return await active.get_catalog_status()
+        if self._factory.mode in ("mock", "ollama", "embedded"):
+            active = await self._factory.get_active_provider()
+            return await active.get_catalog_status()
+
+        ollama = self._factory.ollama_provider
+        embedded = self._factory.embedded_provider
+        ollama_avail = await ollama.is_available()
+        embedded_avail = await embedded.is_available()
+
+        if not ollama_avail and not embedded_avail:
+            return await self._factory.mock_provider.get_catalog_status()
+
+        if ollama_avail and not embedded_avail:
+            return await ollama.get_catalog_status()
+
+        if embedded_avail and not ollama_avail:
+            return await embedded.get_catalog_status()
+
+        # Merge Ollama models + local backend/models/*.gguf models cleanly
+        ollama_cat = await ollama.get_catalog_status()
+        embed_cat = await embedded.get_catalog_status()
+
+        embed_by_name = {
+            m["name"]: m
+            for m in embed_cat.get("models", [])
+            if isinstance(m, dict) and m.get("name")
+        }
+        merged_models: List[Dict[str, Any]] = []
+        seen: set[str] = set()
+
+        for m in ollama_cat.get("models", []):
+            name = m.get("name")
+            if not name:
+                continue
+            seen.add(name)
+            em = embed_by_name.get(name)
+            if not m.get("is_installed") and em and em.get("is_installed"):
+                m = {
+                    **m,
+                    "is_installed": True,
+                    "size_gb": em.get("size_gb"),
+                    "is_resident": bool(em.get("is_resident")),
+                    "is_loaded": bool(em.get("is_loaded")),
+                    "ownership": em.get("ownership"),
+                    "provider": "embedded",
+                }
+            elif em and em.get("is_resident"):
+                m = {
+                    **m,
+                    "is_resident": True,
+                    "is_loaded": True,
+                    "ownership": em.get("ownership"),
+                    "provider": "embedded",
+                }
+            merged_models.append(m)
+
+        for name, em in embed_by_name.items():
+            if name not in seen and em.get("is_installed"):
+                seen.add(name)
+                merged_models.append(em)
+
+        selected = self._preferred_selected_model or ollama_cat.get("selected_model") or embed_cat.get("selected_model")
+        for m in merged_models:
+            m["is_selected"] = (m.get("name") == selected)
+
+        return {
+            **ollama_cat,
+            "embedded_available": True,
+            "selected_model": selected,
+            "nexus_managed_model": embed_cat.get("nexus_managed_model") or ollama_cat.get("nexus_managed_model"),
+            "models": merged_models,
+        }
 
     async def load_model(self, model_name: str, is_explicit_confirmation: bool = False) -> Dict[str, Any]:
-        spec = validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
-        active = await self._factory.get_active_provider()
-        return await active.load_model(spec.tag, is_explicit_confirmation)
+        target_prov = await self._resolve_provider_for_model(model_name)
+        await self._enforce_single_residence_before(target_prov)
+        res = await target_prov.load_model(model_name, is_explicit_confirmation)
+        if res.get("success"):
+            self._preferred_selected_model = res.get("loaded_model") or model_name
+        return res
 
     async def unload_model(self, model_name: str) -> bool:
         active = await self._factory.get_active_provider()
@@ -134,8 +306,12 @@ class DynamicAIProviderProxy(BaseAIProvider):
         return unloaded
 
     async def switch_model(self, model_name: str, is_explicit_confirmation: bool = False) -> Dict[str, Any]:
-        active = await self._factory.get_active_provider()
-        return await active.switch_model(model_name, is_explicit_confirmation)
+        target_prov = await self._resolve_provider_for_model(model_name)
+        await self._enforce_single_residence_before(target_prov)
+        res = await target_prov.switch_model(model_name, is_explicit_confirmation)
+        if res.get("success"):
+            self._preferred_selected_model = res.get("selected_model") or model_name
+        return res
 
     async def generate_response(
         self,
@@ -145,8 +321,9 @@ class DynamicAIProviderProxy(BaseAIProvider):
         max_tokens: int = 256,
         is_explicit_confirmation: bool = False
     ) -> Dict[str, Any]:
-        active = await self._factory.get_active_provider()
-        return await active.generate_response(
+        target_prov = await self._resolve_provider_for_model(model_name)
+        await self._enforce_single_residence_before(target_prov)
+        return await target_prov.generate_response(
             messages,
             model_name,
             temperature,
@@ -160,9 +337,10 @@ class DynamicAIProviderProxy(BaseAIProvider):
         model_name: Optional[str] = None,
         is_explicit_confirmation: bool = False
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        active = await self._factory.get_active_provider()
+        target_prov = await self._resolve_provider_for_model(model_name)
+        await self._enforce_single_residence_before(target_prov)
         async with aclosing(
-            active.stream_response(
+            target_prov.stream_response(
                 messages,
                 model_name,
                 is_explicit_confirmation=is_explicit_confirmation,
@@ -202,6 +380,103 @@ async def get_model_catalog():
     return await provider.get_catalog_status()
 
 
+@router.post("/route-decision")
+async def get_route_decision(req: RouteDecisionRequest):
+    """Deterministically select and explain which local model fits the current prompt."""
+    catalog = await provider.get_catalog_status()
+    return recommend_model_route(
+        prompt=req.prompt,
+        catalog_models=catalog.get("models", []),
+        current_model=req.current_model,
+        auto_routing=req.auto_routing,
+        active_tab=req.active_tab,
+        has_code_context=req.has_code_context,
+        resource_mgr=resource_mgr,
+    )
+
+
+@router.get("/benchmarks")
+async def get_benchmarks():
+    """Return saved per-PC model benchmark results alongside installed catalog models."""
+    catalog = await provider.get_catalog_status()
+    return {
+        "benchmarks": load_saved_benchmarks(),
+        "models": catalog.get("models", []),
+        "task_definitions": TASK_DEFINITIONS,
+    }
+
+
+@router.post("/benchmarks/run")
+async def trigger_benchmarks(req: BenchmarkRunRequest):
+    """Run timed on-demand local benchmarks ONLY when explicitly triggered from Settings."""
+    if factory.coordinator.is_locked:
+        raise HTTPException(
+            status_code=409,
+            detail="Cannot run benchmarks while AI generation or model switching is active.",
+        )
+    try:
+        return await run_local_model_benchmarks(provider, resource_mgr, model_names=req.model_names)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.get("/task-assignments")
+async def get_task_assignments():
+    """Return saved manual/auto task-to-model assignments and deterministic criteria recommendations."""
+    catalog = await provider.get_catalog_status()
+    saved = load_task_assignments()
+    recommended_auto = compute_auto_task_assignments(
+        catalog.get("models", []),
+        benchmarks_map=load_saved_benchmarks(),
+        resource_mgr=resource_mgr,
+    )
+    return {
+        "saved": saved,
+        "recommended_auto": recommended_auto,
+        "task_definitions": TASK_DEFINITIONS,
+        "models": catalog.get("models", []),
+    }
+
+
+@router.post("/task-assignments")
+async def update_task_assignments(req: TaskAssignmentsRequest):
+    """Save manual task-to-model rules or compute & persist Auto criteria+benchmark ranking."""
+    catalog = await provider.get_catalog_status()
+    if req.mode == "auto":
+        auto_plan = compute_auto_task_assignments(
+            catalog.get("models", []),
+            benchmarks_map=load_saved_benchmarks(),
+            resource_mgr=resource_mgr,
+        )
+        saved = save_task_assignments({
+            "mode": "auto",
+            "assignments": auto_plan["assignments"],
+            "reasons": auto_plan["reasons"],
+        })
+        return {"saved": saved, "recommended_auto": auto_plan, "task_definitions": TASK_DEFINITIONS}
+
+    if req.mode != "manual":
+        raise HTTPException(status_code=400, detail="Mode must be 'auto' or 'manual'.")
+
+    clean_map: Dict[str, str] = {}
+    reasons: Dict[str, str] = {}
+    for task_key, model_tag in (req.assignments or {}).items():
+        try:
+            spec = await _validate_request_model(model_tag, is_explicit_confirmation=True)
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc))
+        clean_map[task_key] = spec.tag
+        reasons[task_key] = f"User assigned {spec.display_name} manually."
+
+    saved = save_task_assignments({"mode": "manual", "assignments": clean_map, "reasons": reasons})
+    auto_plan = compute_auto_task_assignments(
+        catalog.get("models", []),
+        benchmarks_map=load_saved_benchmarks(),
+        resource_mgr=resource_mgr,
+    )
+    return {"saved": saved, "recommended_auto": auto_plan, "task_definitions": TASK_DEFINITIONS}
+
+
 @router.get("/running-unowned")
 async def list_running_unowned():
     """Inspects running models in Ollama /api/ps without claiming ownership or unloading."""
@@ -231,7 +506,7 @@ async def switch_model(req: SwitchModelRequest):
     and active generation lock.
     """
     try:
-        spec = validate_chat_model(req.model_name, is_explicit_confirmation=bool(req.is_explicit_confirmation))
+        spec = await _validate_request_model(req.model_name, is_explicit_confirmation=bool(req.is_explicit_confirmation))
     except ConfirmationRequiredError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:
@@ -258,7 +533,7 @@ async def chat_inference(req: ChatRequest):
     Enforces backend model validation, Phi-4 confirmation, resource admission, and concurrency lock.
     """
     try:
-        spec = validate_chat_model(req.model_name, is_explicit_confirmation=bool(req.is_explicit_confirmation))
+        spec = await _validate_request_model(req.model_name, is_explicit_confirmation=bool(req.is_explicit_confirmation))
     except ConfirmationRequiredError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:
@@ -300,7 +575,7 @@ async def stream_chat(req: ChatRequest, request: Request):
     """
     # 1. Backend Model Validation (never trusts frontend alone)
     try:
-        spec = validate_chat_model(req.model_name, is_explicit_confirmation=bool(req.is_explicit_confirmation))
+        spec = await _validate_request_model(req.model_name, is_explicit_confirmation=bool(req.is_explicit_confirmation))
     except ConfirmationRequiredError as e:
         err_msg = str(e)
         async def _confirm_err():
@@ -366,7 +641,7 @@ async def load_model(req: LoadModelRequest):
     resource admission, and active generation lock. Never reports success unless loaded.
     """
     try:
-        spec = validate_chat_model(req.model_name, is_explicit_confirmation=bool(req.is_explicit_confirmation))
+        spec = await _validate_request_model(req.model_name, is_explicit_confirmation=bool(req.is_explicit_confirmation))
     except ConfirmationRequiredError as e:
         raise HTTPException(status_code=403, detail=str(e))
     except ValueError as e:

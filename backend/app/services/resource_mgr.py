@@ -340,6 +340,39 @@ class ResourceManager:
             except Exception:
                 return None
 
+    @staticmethod
+    def detect_hardware_tier(total_ram_gb: Optional[float], avail_ram_gb: Optional[float]) -> Dict[str, Any]:
+        """Classify host hardware dynamically so NEXUS scales smoothly from compact laptops to high-RAM workstations."""
+        if not ResourceManager._is_valid_number(total_ram_gb, 1.0, None):
+            return {
+                "hardware_tier": "balanced",
+                "hardware_tier_label": "Balanced (Adaptive)",
+                "recommended_max_model_gb": 3.5,
+                "allows_heavy_auto": False,
+            }
+        tot = float(total_ram_gb)
+        avail = float(avail_ram_gb) if ResourceManager._is_valid_number(avail_ram_gb, 0.0, None) else 0.0
+        if tot >= 24.0:
+            return {
+                "hardware_tier": "workstation",
+                "hardware_tier_label": f"Workstation ({tot:.0f} GB RAM)",
+                "recommended_max_model_gb": 8.0,
+                "allows_heavy_auto": avail >= 6.0,
+            }
+        if tot >= 12.0:
+            return {
+                "hardware_tier": "balanced",
+                "hardware_tier_label": f"Balanced ({tot:.0f} GB RAM)",
+                "recommended_max_model_gb": 3.5,
+                "allows_heavy_auto": False,
+            }
+        return {
+            "hardware_tier": "compact",
+            "hardware_tier_label": f"Compact ({tot:.0f} GB RAM)",
+            "recommended_max_model_gb": 1.8,
+            "allows_heavy_auto": False,
+        }
+
     def sample_metrics(self) -> Dict[str, Any]:
         """Perform an instant low-frequency sample of system resources; fail closed when unavailable."""
         ram = self._get_ram_info()
@@ -348,6 +381,10 @@ class ResourceManager:
         effective_ram = self.effective_min_ram
         effective_cpu = self.effective_max_cpu
         telemetry_available = (ram is not None) and (cpu is not None)
+        tier = self.detect_hardware_tier(
+            ram["total_gb"] if ram is not None else None,
+            ram["avail_gb"] if ram is not None else None,
+        )
 
         if not telemetry_available:
             metrics = {
@@ -363,6 +400,8 @@ class ResourceManager:
                 "telemetry_available": False,
                 "min_ram_headroom_gb": effective_ram,
                 "max_cpu_threshold_percent": effective_cpu,
+                "cpu_threads": os.cpu_count() or 1,
+                **tier,
                 "timestamp": time.time()
             }
             self._last_metrics = metrics
@@ -392,6 +431,8 @@ class ResourceManager:
             "telemetry_available": True,
             "min_ram_headroom_gb": effective_ram,
             "max_cpu_threshold_percent": effective_cpu,
+            "cpu_threads": os.cpu_count() or 1,
+            **tier,
             "timestamp": time.time()
         }
         self._last_metrics = metrics

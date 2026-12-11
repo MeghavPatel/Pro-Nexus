@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Clipboard, Minus, Play, Square, Send, X } from 'lucide-react';
+import { ArrowUpRight, Check, Clipboard, Copy, Globe, Minus, Play, Square, Send, X } from 'lucide-react';
 import { GrokBlob } from './GrokBlob';
 import { BackgroundTaskState, CompanionEyeState, Level2RouteResponse } from '../../types';
 import { api } from '../../services/api';
@@ -12,7 +12,8 @@ interface DynamicIslandProps {
 
 /**
  * Floating Mini Dynamic Island Blob (`#companion` window).
- * Appears ONLY when NEXUS is in Mini Mode or running a background PC task while minimized.
+ * Supports quick Q&A (auto-expands cleanly to display full answers),
+ * clipboard / HTTPS page summarization, and inline Level 2 action approval.
  */
 export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   onOpenMain,
@@ -29,7 +30,9 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   });
   const [quickPrompt, setQuickPrompt] = useState('');
   const [quickReply, setQuickReply] = useState('');
+  const [copiedReply, setCopiedReply] = useState(false);
   const [pendingRoute, setPendingRoute] = useState<Level2RouteResponse | null>(null);
+  const [pendingPageUrl, setPendingPageUrl] = useState<string | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -54,11 +57,17 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     };
   }, []);
 
+  const hasAnswerOrCard = Boolean(quickReply || isStreaming || pendingRoute || pendingPageUrl);
+
   useEffect(() => {
     if (window.location.hash === '#companion') {
-      window.nexusAPI?.companion?.setExpanded?.(isExpanded);
+      window.nexusAPI?.companion?.setExpanded?.({
+        expanded: isExpanded,
+        width: isExpanded ? (hasAnswerOrCard ? 432 : 380) : 272,
+        height: isExpanded ? (hasAnswerOrCard ? 348 : 176) : 60,
+      });
     }
-  }, [isExpanded]);
+  }, [isExpanded, hasAnswerOrCard]);
 
   const effectiveRunning = Boolean(bgTask.active || activeTask || isStreaming);
   const eyeState: CompanionEyeState = isStreaming
@@ -73,11 +82,10 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     ? bgTask.title
     : activeTask || 'NEXUS Background';
 
-  const statusSubtitle = quickReply
-    ? quickReply
-    : bgTask.active && bgTask.detail
-    ? bgTask.detail
-    : 'Ask quickly or return to workspace';
+  const statusSubtitle =
+    bgTask.active && bgTask.detail
+      ? bgTask.detail
+      : 'Ask anything, summarize clipboard/page, or run actions';
 
   const handleOpenMain = () => {
     setIsExpanded(false);
@@ -114,6 +122,17 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     setQuickPrompt('');
     setQuickReply('');
     setPendingRoute(null);
+    setPendingPageUrl(null);
+    setIsExpanded(true);
+
+    // Check explicit "summarize https://..." request -> stage safe permissioned page fetch
+    const sumUrlMatch = prompt.match(/^(?:summarize|explain|read)\s+(https:\/\/[^\s]+)$/i);
+    if (sumUrlMatch) {
+      setPendingPageUrl(sumUrlMatch[1]);
+      setQuickReply(`Ready to fetch & summarize ${sumUrlMatch[1]} cleanly. Approve below.`);
+      return;
+    }
+
     setIsStreaming(true);
 
     // Route through Level 2 Actions BEFORE LLM chat
@@ -156,6 +175,21 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     }
   };
 
+  const handleSummarizePageFetch = async (urlToFetch: string) => {
+    setPendingPageUrl(null);
+    setIsStreaming(true);
+    setQuickReply(`Fetching & summarizing ${urlToFetch}...`);
+    try {
+      const staged = await api.research.stageRequest('Dynamic Island Page Summary', urlToFetch, 'tech_research');
+      const res = await api.research.approve(staged.id, true);
+      setQuickReply(res.summary || 'Summary completed.');
+    } catch (err: any) {
+      setQuickReply(err?.message || 'Could not summarize page.');
+    } finally {
+      setIsStreaming(false);
+    }
+  };
+
   const handleExplainClipboard = async () => {
     if (isStreaming) return;
     let clip = '';
@@ -168,14 +202,24 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     } catch (_) {}
 
     if (!clip || !clip.trim()) {
-      setQuickReply('Clipboard is empty.');
+      setQuickReply('Clipboard is empty. Copy any text or HTTPS page URL first.');
       return;
     }
 
-    const clipped = clip.trim().slice(0, 4000);
+    const trimmed = clip.trim();
+    if (/^https:\/\/[^\s]+$/i.test(trimmed)) {
+      setQuickPrompt('');
+      setPendingRoute(null);
+      setPendingPageUrl(trimmed);
+      setQuickReply(`Copied page detected: ${trimmed}. Click Approve below to fetch & summarize it.`);
+      return;
+    }
+
+    const clipped = trimmed.slice(0, 4000);
     setQuickPrompt('');
     setQuickReply('');
     setPendingRoute(null);
+    setPendingPageUrl(null);
     setIsStreaming(true);
 
     const controller = new AbortController();
@@ -223,6 +267,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   const handleCloseIsland = () => {
     setIsExpanded(false);
     setPendingRoute(null);
+    setPendingPageUrl(null);
     window.nexusAPI?.companion?.close?.();
   };
 
@@ -263,10 +308,12 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     <div
       onMouseMove={(e) => setMousePos({ x: e.clientX, y: e.clientY })}
       onMouseLeave={() => setMousePos(null)}
-      className="w-[348px] h-[142px] rounded-2xl island-pill p-3.5 flex flex-col justify-between select-none"
+      className={`${
+        hasAnswerOrCard ? 'w-[418px] h-[334px]' : 'w-[366px] h-[162px]'
+      } rounded-2xl island-pill p-3.5 flex flex-col justify-between gap-2.5 select-none transition-all duration-200`}
     >
-      {/* Top Row: Grok Blob + Live Background Task Title */}
-      <div className="flex items-start gap-3">
+      {/* Top Row: Grok Blob + Status + Collapse / Close */}
+      <div className="flex items-start gap-3 shrink-0">
         <GrokBlob state={eyeState} lookTarget={mousePos} size="md" />
 
         <div className="flex-1 min-w-0">
@@ -299,9 +346,69 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
         </div>
       </div>
 
-      {/* Middle: Pending Action Approval OR Progress Bar OR Quick Ask Input */}
-      {pendingRoute ? (
-        <div className="flex items-center justify-between gap-2 bg-white/[0.06] border border-amber-500/35 rounded-lg px-2.5 py-1">
+      {/* Scrollable Expanded Answer Box (grows smoothly to show full answers or summaries) */}
+      {(quickReply || isStreaming) && (
+        <div className="flex-1 min-h-0 rounded-xl bg-black/35 border border-white/10 p-2.5 flex flex-col justify-between gap-1.5">
+          <div className="flex-1 overflow-y-auto text-[12px] leading-relaxed text-slate-200 whitespace-pre-wrap select-text pr-1">
+            {quickReply || 'Generating response...'}
+          </div>
+          {quickReply && !isStreaming && (
+            <div className="flex items-center justify-end gap-2 pt-1 border-t border-white/[0.06] shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(quickReply).catch(() => {});
+                  setCopiedReply(true);
+                  setTimeout(() => setCopiedReply(false), 1400);
+                }}
+                className="flex items-center gap-1 text-[10.5px] text-slate-400 hover:text-white"
+              >
+                {copiedReply ? <Check className="w-3 h-3 text-emerald-400" /> : <Copy className="w-3 h-3" />}
+                <span>{copiedReply ? 'Copied' : 'Copy'}</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setQuickReply('')}
+                className="text-[10.5px] text-slate-500 hover:text-slate-200"
+              >
+                Clear
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+
+      {/* Pending Action Plan OR Permissioned Page Summary Approval */}
+      {pendingPageUrl && (
+        <div className="flex items-center justify-between gap-2 bg-white/[0.06] border border-cyan-500/35 rounded-lg px-2.5 py-1.5 shrink-0">
+          <span className="flex items-center gap-1.5 text-[11px] text-cyan-200 truncate flex-1">
+            <Globe className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">{pendingPageUrl}</span>
+          </span>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              type="button"
+              onClick={() => {
+                setPendingPageUrl(null);
+                setQuickReply('Cancelled page fetch.');
+              }}
+              className="px-2 py-0.5 rounded bg-white/[0.06] text-[10.5px] text-slate-300"
+            >
+              Deny
+            </button>
+            <button
+              type="button"
+              onClick={() => void handleSummarizePageFetch(pendingPageUrl)}
+              className="px-2.5 py-0.5 rounded bg-cyan-500/25 border border-cyan-500/40 text-[10.5px] font-semibold text-cyan-100"
+            >
+              Summarize
+            </button>
+          </div>
+        </div>
+      )}
+
+      {pendingRoute && (
+        <div className="flex items-center justify-between gap-2 bg-white/[0.06] border border-amber-500/35 rounded-lg px-2.5 py-1.5 shrink-0">
           <span className="text-[11px] text-amber-200 truncate flex-1">
             {pendingRoute.reply}
           </span>
@@ -341,23 +448,38 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
               <Play className="w-2.5 h-2.5" />
               <span>Approve</span>
             </button>
+            {pendingRoute.mode === 'plan_pending' && pendingRoute.plan_id && (
+              <button
+                type="button"
+                onClick={async () => {
+                  const cur = pendingRoute;
+                  setPendingRoute(null);
+                  try {
+                    const r = await api.actions.executePlan(cur.plan_id!, true, undefined, 'always');
+                    setQuickReply(r.reply || 'Approved & trusted.');
+                  } catch (err: any) {
+                    setQuickReply(err?.message || 'Failed');
+                  }
+                }}
+                className="px-2 py-0.5 rounded bg-violet-500/20 border border-violet-500/35 text-[10.5px] text-violet-200"
+                title="Always allow this site"
+              >
+                Always
+              </button>
+            )}
           </div>
         </div>
-      ) : bgTask.active ? (
-        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden my-1">
-          <div
-            className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-violet-400 transition-all duration-300"
-            style={{ width: `${Math.max(18, bgTask.progress || 65)}%` }}
-          />
-        </div>
-      ) : (
-        <form onSubmit={handleQuickSubmit} className="flex items-center gap-1.5 bg-white/[0.05] border border-white/10 rounded-lg px-2.5 py-1">
+      )}
+
+      {/* Quick Prompt + Summarize Clipboard/Page Bar */}
+      {!pendingRoute && !pendingPageUrl && !bgTask.active && (
+        <form onSubmit={handleQuickSubmit} className="flex items-center gap-1.5 bg-white/[0.05] border border-white/10 rounded-lg px-2.5 py-1.5 shrink-0">
           <button
             type="button"
             onClick={() => void handleExplainClipboard()}
             disabled={isStreaming}
             className="text-slate-400 hover:text-cyan-300 disabled:opacity-35 transition-colors"
-            title="Summarize clipboard text"
+            title="Summarize copied text or HTTPS page URL"
           >
             <Clipboard className="w-3.5 h-3.5" />
           </button>
@@ -365,7 +487,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
             type="text"
             value={quickPrompt}
             onChange={(e) => setQuickPrompt(e.target.value)}
-            placeholder="Quick ask or explain clipboard..."
+            placeholder="Ask a question, summarize https://..., or run command..."
             className="flex-1 bg-transparent text-[11.5px] text-white placeholder:text-slate-500 focus:outline-none"
           />
           <button
@@ -379,8 +501,17 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
         </form>
       )}
 
-      {/* Bottom Action Row matching reference */}
-      <div className="flex items-center justify-end gap-2">
+      {bgTask.active && (
+        <div className="w-full h-1.5 rounded-full bg-white/10 overflow-hidden my-1 shrink-0">
+          <div
+            className="h-full rounded-full bg-gradient-to-r from-cyan-400 to-violet-400 transition-all duration-300"
+            style={{ width: `${Math.max(18, bgTask.progress || 65)}%` }}
+          />
+        </div>
+      )}
+
+      {/* Bottom Controls */}
+      <div className="flex items-center justify-end gap-2 shrink-0">
         <button
           type="button"
           onClick={handleStop}

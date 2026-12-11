@@ -33,6 +33,8 @@ from app.services.ai.coordinator import SharedGenerationCoordinator
 from app.services.ai.registry import (
     DEFAULT_CHAT_MODEL,
     MODEL_REGISTRY,
+    ModelSpec,
+    build_custom_model_spec,
     inject_system_prompt,
     validate_chat_model,
 )
@@ -65,6 +67,37 @@ def _is_valid_gguf_file(path: Path) -> bool:
         return False
 
 
+def _extract_ollama_manifest_blob(manifest_path: Path, target_ollama_dir: Path) -> Optional[Path]:
+    if not manifest_path.is_file():
+        return None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        for layer in manifest.get("layers", []):
+            if layer.get("mediaType") == "application/vnd.ollama.image.model":
+                digest = layer.get("digest", "")
+                if digest.startswith("sha256:"):
+                    blob_name = digest.replace(":", "-")
+                    blob_path = target_ollama_dir / "blobs" / blob_name
+                    if _is_valid_gguf_file(blob_path):
+                        return blob_path
+    except Exception:
+        return None
+    return None
+
+
+def _tag_matches_builtin(stem: str) -> Optional[str]:
+    norm = stem.lower().strip()
+    for tag in MODEL_REGISTRY:
+        variants = {
+            tag.lower().replace(":", "-").replace("/", "_"),
+            tag.lower().replace(":", "_").replace("/", "_"),
+            tag.lower(),
+        }
+        if norm in variants:
+            return tag
+    return None
+
+
 def resolve_local_gguf_path(
     model_tag: str,
     models_dir: Optional[Path] = None,
@@ -73,10 +106,22 @@ def resolve_local_gguf_path(
     """
     Resolve a local GGUF file path for `model_tag` without network downloads.
     Search order:
-    1. Explicit `.gguf` file inside `backend/models/` (normalized tag names).
+    1. Custom dropped `gguf:<stem>` or matching `.gguf` inside `backend/models/` (traversal-safe).
     2. Read-only lookup in local Ollama manifest + blob storage (verified GGUF magic header).
     """
     target_models_dir = models_dir or EMBEDDED_MODELS_DIR
+    if model_tag.startswith("gguf:"):
+        raw_stem = model_tag[5:].strip()
+        if not raw_stem or "/" in raw_stem or "\\" in raw_stem or ".." in raw_stem:
+            return None
+        candidate = target_models_dir / f"{raw_stem}.gguf"
+        try:
+            if candidate.resolve().is_relative_to(target_models_dir.resolve()) and _is_valid_gguf_file(candidate):
+                return candidate
+        except OSError:
+            return None
+        return None
+
     safe_base = model_tag.replace(":", "-").replace("/", "_")
     candidates = [
         target_models_dir / f"{safe_base}.gguf",
@@ -93,23 +138,59 @@ def resolve_local_gguf_path(
         repo, tag_part = model_tag, "latest"
 
     manifest_path = target_ollama_dir / "manifests" / "registry.ollama.ai" / "library" / repo / tag_part
-    if not manifest_path.is_file():
-        return None
+    return _extract_ollama_manifest_blob(manifest_path, target_ollama_dir)
 
-    try:
-        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-        for layer in manifest.get("layers", []):
-            if layer.get("mediaType") == "application/vnd.ollama.image.model":
-                digest = layer.get("digest", "")
-                if digest.startswith("sha256:"):
-                    blob_name = digest.replace(":", "-")
-                    blob_path = target_ollama_dir / "blobs" / blob_name
-                    if _is_valid_gguf_file(blob_path):
-                        return blob_path
-    except Exception:
-        return None
 
-    return None
+def discover_custom_local_models(
+    models_dir: Optional[Path] = None,
+    ollama_models_dir: Optional[Path] = None,
+) -> Dict[str, Dict[str, Any]]:
+    """
+    Scan `backend/models/*.gguf` AND local Ollama manifests for verified non-built-in GGUF models
+    so any model downloaded by the user appears automatically in NEXUS.
+    """
+    discovered: Dict[str, Dict[str, Any]] = {}
+    target_models_dir = models_dir or EMBEDDED_MODELS_DIR
+    if target_models_dir.is_dir():
+        for file_path in sorted(target_models_dir.glob("*.gguf")):
+            if not _is_valid_gguf_file(file_path):
+                continue
+            if _tag_matches_builtin(file_path.stem) is not None:
+                continue
+            tag = f"gguf:{file_path.stem}"
+            size_bytes = file_path.stat().st_size
+            size_gb = round(size_bytes / (1024 ** 3), 2)
+            discovered[tag] = {
+                "path": file_path,
+                "size_bytes": size_bytes,
+                "size_gb": size_gb,
+                "spec": build_custom_model_spec(tag, size_gb=size_gb),
+            }
+
+    target_ollama_dir = ollama_models_dir or default_ollama_models_dir()
+    lib_root = target_ollama_dir / "manifests" / "registry.ollama.ai" / "library"
+    if lib_root.is_dir():
+        for repo_dir in sorted(lib_root.iterdir()):
+            if not repo_dir.is_dir():
+                continue
+            for tag_file in sorted(repo_dir.iterdir()):
+                if not tag_file.is_file():
+                    continue
+                tag = f"{repo_dir.name}:{tag_file.name}"
+                if tag in MODEL_REGISTRY or tag in discovered:
+                    continue
+                blob_path = _extract_ollama_manifest_blob(tag_file, target_ollama_dir)
+                if blob_path is None:
+                    continue
+                size_bytes = blob_path.stat().st_size
+                size_gb = round(size_bytes / (1024 ** 3), 2)
+                discovered[tag] = {
+                    "path": blob_path,
+                    "size_bytes": size_bytes,
+                    "size_gb": size_gb,
+                    "spec": build_custom_model_spec(tag, size_gb=size_gb),
+                }
+    return discovered
 
 
 def _cleanup_weak_provider(ref: "weakref.ref[EmbeddedLlamaProvider]") -> None:
@@ -143,6 +224,11 @@ class EmbeddedLlamaProvider(BaseAIProvider):
         self._process: Optional[subprocess.Popen] = None
         self._loaded_model: Optional[str] = None
         self._selected_model: str = DEFAULT_CHAT_MODEL
+        if self._models_dir is None:
+            try:
+                EMBEDDED_MODELS_DIR.mkdir(parents=True, exist_ok=True)
+            except OSError:
+                pass
 
         atexit.register(_cleanup_weak_provider, weakref.ref(self))
 
@@ -184,6 +270,13 @@ class EmbeddedLlamaProvider(BaseAIProvider):
             ollama_models_dir=self._ollama_models_dir,
         )
 
+    def _discovered_custom_specs(self) -> Dict[str, ModelSpec]:
+        custom = discover_custom_local_models(
+            models_dir=self._models_dir,
+            ollama_models_dir=self._ollama_models_dir,
+        )
+        return {tag: entry["spec"] for tag, entry in custom.items()}
+
     async def is_available(self) -> bool:
         """
         Check passively (without spawning processes or loading models) whether the
@@ -193,6 +286,9 @@ class EmbeddedLlamaProvider(BaseAIProvider):
             return False
         for tag, spec in MODEL_REGISTRY.items():
             if spec.is_chat_allowed and self._resolve_model(tag) is not None:
+                return True
+        for spec in self._discovered_custom_specs().values():
+            if spec.is_chat_allowed:
                 return True
         return False
 
@@ -246,6 +342,32 @@ class EmbeddedLlamaProvider(BaseAIProvider):
                 "provider": "embedded",
                 "status": "ready_embedded_gguf",
             })
+
+        custom = discover_custom_local_models(
+            models_dir=self._models_dir,
+            ollama_models_dir=self._ollama_models_dir,
+        )
+        for tag, entry in custom.items():
+            spec = entry["spec"]
+            discovered.append({
+                "name": tag,
+                "display_name": spec.display_name,
+                "role": spec.role,
+                "role_label": spec.role_label,
+                "size_gb": entry["size_gb"],
+                "size_bytes": entry["size_bytes"],
+                "family": "custom_gguf" if tag.startswith("gguf:") else tag.split(":", 1)[0],
+                "is_installed": True,
+                "is_loaded": (tag == current_loaded),
+                "is_chat_allowed": spec.is_chat_allowed,
+                "requires_confirmation": spec.requires_confirmation,
+                "min_ram_gb": spec.min_ram_gb,
+                "is_experimental": False,
+                "warning_message": spec.warning_message,
+                "is_mock": False,
+                "provider": "embedded",
+                "status": "ready_custom_gguf",
+            })
         return discovered
 
     async def get_catalog_status(self) -> Dict[str, Any]:
@@ -254,7 +376,9 @@ class EmbeddedLlamaProvider(BaseAIProvider):
         current_loaded = self.loaded_model
 
         catalog: List[Dict[str, Any]] = []
+        seen: set[str] = set()
         for tag, spec in MODEL_REGISTRY.items():
+            seen.add(tag)
             inst = installed_map.get(tag)
             is_resident = (tag == current_loaded)
             catalog.append({
@@ -267,8 +391,35 @@ class EmbeddedLlamaProvider(BaseAIProvider):
                 "min_ram_gb": spec.min_ram_gb,
                 "is_experimental": spec.is_experimental,
                 "warning_message": spec.warning_message,
+                "capabilities": list(spec.capabilities),
                 "is_installed": inst is not None,
                 "size_gb": inst["size_gb"] if inst else None,
+                "parameter_size": "",
+                "is_resident": is_resident,
+                "is_loaded": is_resident,
+                "ownership": "nexus_managed" if is_resident else None,
+                "is_selected": (tag == self._selected_model),
+                "provider": "embedded",
+                "is_mock": False,
+            })
+
+        for tag, inst in installed_map.items():
+            if tag in seen:
+                continue
+            is_resident = (tag == current_loaded)
+            catalog.append({
+                "name": tag,
+                "display_name": inst["display_name"],
+                "role": inst["role"],
+                "role_label": inst["role_label"],
+                "is_chat_allowed": inst["is_chat_allowed"],
+                "requires_confirmation": inst["requires_confirmation"],
+                "min_ram_gb": inst["min_ram_gb"],
+                "is_experimental": False,
+                "warning_message": inst.get("warning_message"),
+                "capabilities": list(build_custom_model_spec(tag, size_gb=inst.get("size_gb")).capabilities),
+                "is_installed": True,
+                "size_gb": inst["size_gb"],
                 "parameter_size": "",
                 "is_resident": is_resident,
                 "is_loaded": is_resident,
@@ -384,7 +535,11 @@ class EmbeddedLlamaProvider(BaseAIProvider):
             raise
 
     async def load_model(self, model_name: str, is_explicit_confirmation: bool = False) -> Dict[str, Any]:
-        spec = validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        spec = validate_chat_model(
+            model_name,
+            is_explicit_confirmation=is_explicit_confirmation,
+            discovered_specs=self._discovered_custom_specs(),
+        )
         await self._coordinator.acquire(self.provider_id, spec.tag, operation="load")
         try:
             await self._ensure_model_running(spec.tag)
@@ -409,7 +564,11 @@ class EmbeddedLlamaProvider(BaseAIProvider):
         model_name: str,
         is_explicit_confirmation: bool = False,
     ) -> Dict[str, Any]:
-        spec = validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        spec = validate_chat_model(
+            model_name,
+            is_explicit_confirmation=is_explicit_confirmation,
+            discovered_specs=self._discovered_custom_specs(),
+        )
         await self._coordinator.acquire(self.provider_id, spec.tag, operation="switch")
         try:
             if not self.binary_path.is_file():
@@ -446,7 +605,11 @@ class EmbeddedLlamaProvider(BaseAIProvider):
         max_tokens: int = 256,
         is_explicit_confirmation: bool = False,
     ) -> Dict[str, Any]:
-        spec = validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        spec = validate_chat_model(
+            model_name,
+            is_explicit_confirmation=is_explicit_confirmation,
+            discovered_specs=self._discovered_custom_specs(),
+        )
         target_model = spec.tag
         await self._coordinator.acquire(self.provider_id, target_model)
         try:
@@ -506,7 +669,11 @@ class EmbeddedLlamaProvider(BaseAIProvider):
         model_name: Optional[str] = None,
         is_explicit_confirmation: bool = False,
     ) -> AsyncGenerator[Dict[str, Any], None]:
-        spec = validate_chat_model(model_name, is_explicit_confirmation=is_explicit_confirmation)
+        spec = validate_chat_model(
+            model_name,
+            is_explicit_confirmation=is_explicit_confirmation,
+            discovered_specs=self._discovered_custom_specs(),
+        )
         target_model = spec.tag
         await self._coordinator.acquire(self.provider_id, target_model)
         try:

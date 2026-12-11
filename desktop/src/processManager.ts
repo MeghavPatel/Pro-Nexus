@@ -1,9 +1,11 @@
 import { spawn, ChildProcess, execFile } from 'child_process';
+import net from 'net';
 import path from 'path';
 
 export class ProcessManager {
   private backendProcess: ChildProcess | null = null;
   private backendPid: number | null = null;
+  private backendPort: number = 8765;
   private sessionToken: string = '';
   private isShuttingDown: boolean = false;
 
@@ -27,15 +29,49 @@ export class ProcessManager {
     return Array.from(this.ownedPids);
   }
 
-  public startBackend(
+  public getBackendPort(): number {
+    return this.backendPort;
+  }
+
+  public getBackendBaseUrl(): string {
+    return `http://127.0.0.1:${this.backendPort}`;
+  }
+
+  private async findAvailablePort(preferredPort: number = 8765): Promise<number> {
+    const tryListen = (port: number): Promise<number> =>
+      new Promise((resolve, reject) => {
+        const srv = net.createServer();
+        srv.unref();
+        srv.once('error', (err) => {
+          reject(err);
+        });
+        srv.listen(port, '127.0.0.1', () => {
+          const addr = srv.address();
+          const chosen = addr && typeof addr === 'object' ? addr.port : port;
+          srv.close((closeErr) => (closeErr ? reject(closeErr) : resolve(chosen)));
+        });
+      });
+
+    try {
+      return await tryListen(preferredPort);
+    } catch (_) {
+      return await tryListen(0);
+    }
+  }
+
+  public async startBackend(
     baseDir: string,
     sessionToken: string = '',
     pythonExecutable: string = 'python'
   ): Promise<boolean> {
     this.sessionToken = sessionToken;
     this.isShuttingDown = false;
+    const chosenPort = await this.findAvailablePort(8765);
+    this.backendPort = chosenPort;
+    const baseUrl = this.getBackendBaseUrl();
+
     return new Promise((resolve) => {
-      const args = ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', '8765'];
+      const args = ['-m', 'uvicorn', 'app.main:app', '--host', '127.0.0.1', '--port', String(chosenPort)];
       let settled = false;
       let fallbackTimer: NodeJS.Timeout | null = null;
 
@@ -49,7 +85,7 @@ export class ProcessManager {
         resolve(ok);
       };
 
-      console.log(`[ProcessManager] Spawning NEXUS Backend: ${pythonExecutable} ${args.join(' ')}`);
+      console.log(`[ProcessManager] Spawning NEXUS Backend on ${baseUrl}: ${pythonExecutable} ${args.join(' ')}`);
 
       const proc = spawn(pythonExecutable, args, {
         cwd: path.join(baseDir, 'backend'),
@@ -57,24 +93,30 @@ export class ProcessManager {
         env: {
           ...process.env,
           PYTHONUNBUFFERED: '1',
+          NEXUS_PORT: String(chosenPort),
           ...(sessionToken ? { NEXUS_SESSION_TOKEN: sessionToken } : {})
         },
         stdio: ['ignore', 'pipe', 'pipe']
       });
       this.backendProcess = proc;
 
-      // Poll loopback health endpoint so UI opens ready with models & DB initialized
+      // Poll loopback health + verify session token ownership so we never bind to a mismatched orphan process
       const healthInterval = setInterval(async () => {
         if (settled || !this.backendProcess) {
           clearInterval(healthInterval);
           return;
         }
         try {
-          const res = await fetch('http://127.0.0.1:8765/api/system/health');
-          if (res.ok) {
-            clearInterval(healthInterval);
-            settle(true);
+          const res = await fetch(`${baseUrl}/api/system/health`);
+          if (!res.ok) return;
+          if (sessionToken) {
+            const authRes = await fetch(`${baseUrl}/api/resources/limits`, {
+              headers: { 'X-NEXUS-Token': sessionToken }
+            });
+            if (!authRes.ok) return;
           }
+          clearInterval(healthInterval);
+          settle(true);
         } catch (_) {}
       }, 200);
 
@@ -171,7 +213,7 @@ export class ProcessManager {
     try {
       const controller = new AbortController();
       const timeout = setTimeout(() => controller.abort(), 1200);
-      await fetch('http://127.0.0.1:8765/api/system/shutdown', {
+      await fetch(`${this.getBackendBaseUrl()}/api/system/shutdown`, {
         method: 'POST',
         headers: {
           ...(this.sessionToken ? { 'X-NEXUS-Token': this.sessionToken } : {}),

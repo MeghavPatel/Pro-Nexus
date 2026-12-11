@@ -161,7 +161,8 @@ class TestPhase24MultiModel(unittest.TestCase):
             "cpu_percent": 20.0,
             "ram_available_gb": 5.5,
         }):
-            with patch.object(self.factory.ollama_provider, "is_available", return_value=False):
+            with patch.object(self.factory.ollama_provider, "is_available", return_value=False), \
+                 patch.object(self.factory.embedded_provider, "is_available", return_value=False):
                 res_ok = self.client.post(
                     "/api/ai/chat",
                     json={

@@ -4,6 +4,8 @@ import {
   DiscoveryQuestion,
   ProjectSpecification,
   MemoryItem,
+  MemorySearchResponse,
+  MemoryCandidateSuggestion,
   ResourceMetrics,
   ResourceLimits,
   ConversationSummary,
@@ -12,16 +14,57 @@ import {
   NoteItem,
   WorkspaceTreeResponse,
   WorkspaceFileReadResponse,
+  WorkspaceIntelligenceResponse,
   ResearchRequestItem,
   Level2RouteResponse,
-  Level2ActionLog
+  Level2ActionLog,
+  CustomAllowlistApp,
+  AIRouteDecision,
+  ApprovalScope,
+  FreeToolsCatalogResponse,
+  ModelBenchmarkEntry,
+  TaskAssignmentsResponse
 } from '../types';
 
 const API_BASE = 'http://127.0.0.1:8765/api';
 
-// In-memory session token fetched from Electron preload bridge (never persisted or bundled).
+// In-memory session token & backend base fetched from Electron preload bridge (never persisted or bundled).
 let cachedSessionToken: string | null = null;
 let sessionTokenPromise: Promise<string | null> | null = null;
+let cachedApiBase: string | null = null;
+let apiBasePromise: Promise<string> | null = null;
+
+async function resolveApiBase(): Promise<string> {
+  if (cachedApiBase) return cachedApiBase;
+  const getter = window.nexusAPI?.system?.getBackendUrl;
+  if (!getter) return API_BASE;
+
+  if (!apiBasePromise) {
+    apiBasePromise = getter()
+      .then((base) => {
+        const cleaned = (base || '').trim().replace(/\/+$/, '');
+        if (cleaned.startsWith('http://127.0.0.1:') || cleaned.startsWith('http://localhost:')) {
+          cachedApiBase = `${cleaned}/api`;
+          return cachedApiBase;
+        }
+        return API_BASE;
+      })
+      .catch(() => {
+        apiBasePromise = null;
+        return API_BASE;
+      });
+  }
+  return apiBasePromise;
+}
+
+async function nexusFetch(url: string, options?: RequestInit): Promise<Response> {
+  let targetUrl = url;
+  if (url.startsWith(API_BASE)) {
+    const dynamicBase = await resolveApiBase();
+    targetUrl = `${dynamicBase}${url.slice(API_BASE.length)}`;
+  }
+  return fetch(targetUrl, options);
+}
 
 async function resolveSessionToken(): Promise<string | null> {
   if (cachedSessionToken) return cachedSessionToken;
@@ -59,7 +102,7 @@ async function buildAuthHeaders(baseHeaders?: HeadersInit, extra?: Record<string
 async function safeFetch<T>(url: string, options?: RequestInit, fallback?: T): Promise<T> {
   try {
     const headers = await buildAuthHeaders(options?.headers);
-    const res = await fetch(url, { ...options, headers });
+    const res = await nexusFetch(url, { ...options, headers });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return await res.json();
   } catch (err) {
@@ -78,7 +121,7 @@ export const api = {
       ),
     shutdown: async () => {
       const headers = await buildAuthHeaders(undefined, { 'X-NEXUS-Confirm': 'shutdown' });
-      const res = await fetch(`${API_BASE}/system/shutdown`, { method: 'POST', headers });
+      const res = await nexusFetch(`${API_BASE}/system/shutdown`, { method: 'POST', headers });
       if (!res.ok) throw new Error(`HTTP ${res.status}: Shutdown failed`);
       return await res.json();
     },
@@ -109,7 +152,7 @@ export const api = {
       ),
     updateLimits: async (limits: Partial<ResourceLimits>) => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/resources/limits`, {
+      const res = await nexusFetch(`${API_BASE}/resources/limits`, {
         method: 'POST',
         headers,
         body: JSON.stringify(limits)
@@ -159,7 +202,7 @@ export const api = {
     },
     add: async (item: { category: string; key: string; content: string; project_id?: string; source?: string }) => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/memory/add`, {
+      const res = await nexusFetch(`${API_BASE}/memory/add`, {
         method: 'POST',
         headers,
         body: JSON.stringify(item)
@@ -170,7 +213,7 @@ export const api = {
     },
     update: async (id: string, content: string, confidence: number = 1.0) => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/memory/${encodeURIComponent(id)}`, {
+      const res = await nexusFetch(`${API_BASE}/memory/${encodeURIComponent(id)}`, {
         method: 'PUT',
         headers,
         body: JSON.stringify({ content, confidence })
@@ -179,6 +222,43 @@ export const api = {
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       return data;
     },
+    searchHybrid: async (
+      query: string,
+      category?: string,
+      projectId?: string,
+      useSemantic: boolean = true
+    ): Promise<MemorySearchResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/memory/search`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          query,
+          category: category || null,
+          project_id: projectId || null,
+          use_semantic: useSemantic,
+          limit: 30
+        })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    },
+    indexActive: async (): Promise<{ total: number; indexed: number; skipped: number }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/memory/index-active`, { method: 'POST', headers });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    },
+    suggestExtract: async (text: string): Promise<{ candidates: MemoryCandidateSuggestion[] }> =>
+      safeFetch<{ candidates: MemoryCandidateSuggestion[] }>(
+        `${API_BASE}/memory/suggest-extract`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ text })
+        },
+        { candidates: [] }
+      ),
     delete: (id: string) =>
       safeFetch<any>(`${API_BASE}/memory/${id}`, { method: 'DELETE' })
   },
@@ -198,9 +278,63 @@ export const api = {
   ai: {
     getStatus: () => safeFetch<any>(`${API_BASE}/ai/status`),
     getCatalog: () => safeFetch<any>(`${API_BASE}/ai/catalog`),
+    routeDecision: async (payload: {
+      prompt: string;
+      current_model: string;
+      auto_routing: boolean;
+      active_tab?: string;
+      has_code_context?: boolean;
+    }): Promise<AIRouteDecision> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/ai/route-decision`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload)
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    },
+    getBenchmarks: () =>
+      safeFetch<{ benchmarks: Record<string, ModelBenchmarkEntry>; models: any[]; task_definitions: any[] }>(
+        `${API_BASE}/ai/benchmarks`,
+        undefined,
+        { benchmarks: {}, models: [], task_definitions: [] }
+      ),
+    runBenchmarks: async (modelNames?: string[]) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/ai/benchmarks/run`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ model_names: modelNames || null })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    getTaskAssignments: (): Promise<TaskAssignmentsResponse> =>
+      safeFetch<TaskAssignmentsResponse>(`${API_BASE}/ai/task-assignments`, undefined, {
+        saved: { mode: 'auto', assignments: {}, reasons: {}, updated_at: null },
+        recommended_auto: { mode: 'auto', assignments: {}, reasons: {} },
+        task_definitions: [],
+        models: []
+      }),
+    saveTaskAssignments: async (
+      mode: 'auto' | 'manual',
+      assignments?: Record<string, string>
+    ): Promise<TaskAssignmentsResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/ai/task-assignments`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ mode, assignments: assignments || {} })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
     switchModel: async (modelName: string, isExplicitConfirmation: boolean = false) => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/ai/switch`, {
+      const res = await nexusFetch(`${API_BASE}/ai/switch`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -246,7 +380,7 @@ export const api = {
       isExplicitConfirmation: boolean = false
     ): Promise<void> => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const response = await fetch(`${API_BASE}/ai/stream`, {
+      const response = await nexusFetch(`${API_BASE}/ai/stream`, {
         method: 'POST',
         headers,
         body: JSON.stringify({
@@ -367,7 +501,7 @@ export const api = {
   workspace: {
     tree: async (rootPath: string): Promise<WorkspaceTreeResponse> => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/workspace/tree`, {
+      const res = await nexusFetch(`${API_BASE}/workspace/tree`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ root_path: rootPath })
@@ -378,10 +512,21 @@ export const api = {
     },
     read: async (rootPath: string, relativePath: string): Promise<WorkspaceFileReadResponse> => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/workspace/read`, {
+      const res = await nexusFetch(`${API_BASE}/workspace/read`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ root_path: rootPath, relative_path: relativePath })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    intelligence: async (rootPath: string, query: string = ''): Promise<WorkspaceIntelligenceResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/workspace/intelligence`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ root_path: rootPath, query, max_matches: 10 })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
@@ -394,7 +539,7 @@ export const api = {
       safeFetch<ResearchRequestItem[]>(`${API_BASE}/research`, undefined, []),
     stageRequest: async (topic: string, targetUrl: string, mode: 'legal_research' | 'tech_research') => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/research/request`, {
+      const res = await nexusFetch(`${API_BASE}/research/request`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ topic, target_url: targetUrl, mode })
@@ -405,7 +550,7 @@ export const api = {
     },
     approve: async (id: string, useAiSummary: boolean = true) => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/research/${encodeURIComponent(id)}/approve`, {
+      const res = await nexusFetch(`${API_BASE}/research/${encodeURIComponent(id)}/approve`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ approved: true, use_ai_summary: useAiSummary })
@@ -425,7 +570,7 @@ export const api = {
   actions: {
     route: async (message: string, inputSource: string = 'user_typed'): Promise<Level2RouteResponse> => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/actions/route`, {
+      const res = await nexusFetch(`${API_BASE}/actions/route`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ message, input_source: inputSource })
@@ -433,12 +578,17 @@ export const api = {
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
     },
-    executePlan: async (planId: string, approved: boolean, editedQuery?: string): Promise<Level2RouteResponse> => {
+    executePlan: async (
+      planId: string,
+      approved: boolean,
+      editedQuery?: string,
+      scope: ApprovalScope = 'once'
+    ): Promise<Level2RouteResponse> => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/actions/execute-plan`, {
+      const res = await nexusFetch(`${API_BASE}/actions/execute-plan`, {
         method: 'POST',
         headers,
-        body: JSON.stringify({ plan_id: planId, approved, edited_query: editedQuery })
+        body: JSON.stringify({ plan_id: planId, approved, edited_query: editedQuery, scope })
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
@@ -446,7 +596,7 @@ export const api = {
     },
     confirmSuggestion: async (action: string, target: string): Promise<Level2RouteResponse> => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
-      const res = await fetch(`${API_BASE}/actions/confirm-suggestion`, {
+      const res = await nexusFetch(`${API_BASE}/actions/confirm-suggestion`, {
         method: 'POST',
         headers,
         body: JSON.stringify({ action, target })
@@ -457,7 +607,77 @@ export const api = {
     },
     logs: (limit: number = 50): Promise<Level2ActionLog[]> =>
       safeFetch<Level2ActionLog[]>(`${API_BASE}/actions/logs?limit=${limit}`, undefined, []),
-    allowlist: (): Promise<{ apps: { id: string; display: string }[]; folders: string[] }> =>
-      safeFetch(`${API_BASE}/actions/allowlist`, undefined, { apps: [], folders: [] })
+    allowlist: (): Promise<{
+      apps: { id: string; display: string; custom?: boolean }[];
+      custom_apps?: CustomAllowlistApp[];
+      folders: string[];
+      trusted_hosts?: { session: string[]; always: string[] };
+    }> =>
+      safeFetch(`${API_BASE}/actions/allowlist`, undefined, {
+        apps: [],
+        custom_apps: [],
+        folders: [],
+        trusted_hosts: { session: [], always: [] }
+      }),
+    revokeTrustedHost: async (host: string) => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/actions/trusted-hosts/${encodeURIComponent(host)}`, {
+        method: 'DELETE',
+        headers
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    },
+    addCustomApp: async (displayName: string, executablePath: string, aliases?: string[]): Promise<CustomAllowlistApp> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/actions/allowlist/add`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          display_name: displayName,
+          executable_path: executablePath,
+          aliases: aliases || []
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    removeCustomApp: async (appId: string) => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/actions/allowlist/${encodeURIComponent(appId)}`, {
+        method: 'DELETE',
+        headers
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    }
+  },
+
+  freeTools: {
+    catalog: (): Promise<FreeToolsCatalogResponse> =>
+      safeFetch<FreeToolsCatalogResponse>(`${API_BASE}/free-tools/catalog`, undefined, { tools: [], key_slots: [] }),
+    saveKey: async (slot: string, apiKey: string) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/free-tools/keys`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ slot, api_key: apiKey })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    query: async (toolId: string, query: string): Promise<{ tool: string; title: string; summary: string; source_url: string }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/free-tools/query`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ tool_id: toolId, query })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
   }
 };
