@@ -1,6 +1,6 @@
 {
   "name": "nexus-desktop",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "NEXUS Desktop Shell with Process Supervisor & Dynamic Island",
   "main": "dist/main.js",
   "scripts": {

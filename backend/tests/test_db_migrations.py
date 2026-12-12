@@ -68,6 +68,7 @@ class TestDatabaseMigrations(unittest.TestCase):
                     tbl: conn.execute(f"SELECT COUNT(*) FROM {tbl}").fetchone()[0]
                     for tbl in ("projects", "discovery_sessions", "discovery_answers", "memories", "system_settings")
                 }
+                before_settings = dict(conn.execute("SELECT key, value FROM system_settings").fetchall())
                 before_ver = conn.execute("PRAGMA user_version;").fetchone()[0]
             self.assertIn(before_ver, (0, 2, 3, 4, 6, 7, 8, 9))
 
@@ -109,8 +110,9 @@ class TestDatabaseMigrations(unittest.TestCase):
                 settings = dict(conn.execute("SELECT key, value FROM system_settings").fetchall())
 
             self.assertEqual(before_counts, after_counts)
-            self.assertEqual(settings.get("max_cpu_percent"), "70.0")
-            self.assertEqual(settings.get("min_ram_limit_gb"), "2.5")
+            self.assertEqual(before_settings, settings)
+            self.assertIn("max_cpu_percent", settings)
+            self.assertIn("min_ram_limit_gb", settings)
 
             from app.db.migrator import verify_db_integrity as verify_path
             health = verify_path(copy_db)

@@ -129,10 +129,10 @@ class DynamicAIProviderProxy(BaseAIProvider):
             try:
                 ollama_models = await ollama.list_models()
                 ollama_names = {m.get("name") for m in ollama_models if isinstance(m, dict)}
-                if target in ollama_names:
+                if not ollama_names or target in ollama_names:
                     return ollama
             except Exception:
-                pass
+                return ollama
 
         if embedded_avail and embedded._resolve_model(target) is not None:
             return embedded

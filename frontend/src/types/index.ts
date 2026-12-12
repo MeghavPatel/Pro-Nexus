@@ -99,6 +99,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -107,6 +115,7 @@ export interface AIRouteDecision {
   admitted: boolean;
   admission_note?: string | null;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -277,6 +286,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -285,6 +302,7 @@ export interface AIRouteDecision {
   admitted: boolean;
   admission_note?: string | null;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -424,6 +442,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -432,6 +458,7 @@ export interface AIRouteDecision {
   admitted: boolean;
   admission_note?: string | null;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -556,6 +583,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -564,6 +599,7 @@ export interface AIRouteDecision {
   admitted: boolean;
   admission_note?: string | null;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];

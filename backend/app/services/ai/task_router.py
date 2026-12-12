@@ -85,6 +85,7 @@ def recommend_model_route(
     chosen_disp = (_spec_for(chosen) or MODEL_REGISTRY[DEFAULT_CHAT_MODEL]).display_name
     route_category = "manual"
     reason = f"Manual model selection ({chosen_disp})."
+    is_task_override = False
 
     if auto_routing:
         task_slot = (
@@ -109,7 +110,8 @@ def recommend_model_route(
             chosen = manual_override
             m_spec = _spec_for(chosen)
             route_category = f"task_{task_slot}"
-            reason = f"Assigned for {task_slot.replace('_', ' ')} -> {m_spec.display_name if m_spec else chosen}."
+            is_task_override = True
+            reason = f"Settings Task Rule (Manual · {task_slot.replace('_', ' ')}) -> {m_spec.display_name if m_spec else chosen}."
         else:
             auto_plan = compute_auto_task_assignments(catalog_models, benchmarks_map=saved_bmarks, resource_mgr=rm)
             candidate = auto_plan["assignments"].get(task_slot)
@@ -147,6 +149,7 @@ def recommend_model_route(
         "admitted": admitted,
         "admission_note": admission_note,
         "requires_confirmation": spec.requires_confirmation,
+        "is_task_override": is_task_override,
         "capabilities": list(spec.capabilities),
         "hardware_tier": tier_info["hardware_tier"],
         "permissions_used": ["loopback_inference_only", f"min_ram_{spec.min_ram_gb:.1f}gb"],

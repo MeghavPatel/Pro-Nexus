@@ -43,7 +43,7 @@ async def lifespan(app: FastAPI):
 
 app = FastAPI(
     title="NEXUS Local-First AI OS Core",
-    version="1.0.0-phase1",
+    version="1.1.0",
     lifespan=lifespan
 )
 

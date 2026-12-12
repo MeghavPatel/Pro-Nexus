@@ -699,13 +699,18 @@ class OllamaAIProvider(BaseAIProvider):
             await self._ensure_ownership_checked(target_model)
             prepared_messages = inject_system_prompt(messages, spec)
 
+            stream_num_predict = (
+                768
+                if spec.role in ("coding_assistant", "restricted_coding", "restricted_reasoning")
+                else 512
+            )
             payload = {
                 "model": target_model,
                 "messages": prepared_messages,
                 "stream": True,
                 "options": {
                     "temperature": 0.7,
-                    "num_predict": 256 if spec.role == "coding_assistant" else 128
+                    "num_predict": stream_num_predict
                 }
             }
 
@@ -766,7 +771,8 @@ class OllamaAIProvider(BaseAIProvider):
                                     "is_mock": False,
                                     "eval_count": eval_count,
                                     "eval_duration_ms": round(eval_duration / 1e6, 1),
-                                    "tokens_per_second": tps
+                                    "tokens_per_second": tps,
+                                    "truncated": chunk.get("done_reason") == "length"
                                 }
                                 break
                 except httpx.ConnectError as exc:

@@ -1056,8 +1056,16 @@ async def _propose_stage_b_steps(message: str) -> Optional[List[Dict[str, Any]]]
         f"Message: {message}"
     )
     try:
+        router_model = "gemma3:1b"
+        try:
+            installed_list = await factory.embedded_provider.list_models() if await factory.embedded_provider.is_available() else await provider.list_models()
+            if any(m.get("name") == "qwen2.5:0.5b" for m in installed_list):
+                router_model = "qwen2.5:0.5b"
+        except Exception:
+            pass
         res = await provider.generate_response(
             messages=[{"role": "user", "content": prompt}],
+            model_name=router_model,
             temperature=0.0,
             max_tokens=64,
         )

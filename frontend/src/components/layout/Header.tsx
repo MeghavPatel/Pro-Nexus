@@ -24,6 +24,7 @@ interface HeaderProps {
   providerStatus: AIProviderStatus | null;
   catalog: AIModelCatalogItem[];
   selectedModel: string;
+  activeRoutedModel?: string | null;
   autoRouting: boolean;
   onToggleAutoRouting: () => void;
   isBusy: boolean;
@@ -41,6 +42,7 @@ export const Header: React.FC<HeaderProps> = ({
   providerStatus,
   catalog,
   selectedModel,
+  activeRoutedModel = null,
   autoRouting,
   onToggleAutoRouting,
   isBusy,
@@ -62,11 +64,13 @@ export const Header: React.FC<HeaderProps> = ({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
+  const effectiveHeaderTag = autoRouting && activeRoutedModel ? activeRoutedModel : selectedModel;
   const activeSpec =
+    catalog.find((m) => m.name === effectiveHeaderTag) ||
     catalog.find((m) => m.name === selectedModel) ||
     catalog.find((m) => m.is_chat_allowed) || {
-      name: selectedModel,
-      display_name: 'Gemma 3:1B',
+      name: effectiveHeaderTag,
+      display_name: effectiveHeaderTag || 'Gemma 3:1B',
       role_label: 'General Assistant',
       is_chat_allowed: true,
       requires_confirmation: false,
@@ -111,7 +115,11 @@ export const Header: React.FC<HeaderProps> = ({
               title={isBusy ? 'Model locked during active response' : 'Switch local AI model'}
             >
               <span className={`w-2 h-2 rounded-full ${statusDotClass}`} />
-              <span className="font-medium">{activeSpec.display_name}</span>
+              <span className="font-medium">
+                {autoRouting && activeRoutedModel && activeRoutedModel !== selectedModel
+                  ? `Auto → ${activeSpec.display_name}`
+                  : activeSpec.display_name}
+              </span>
               <span className="text-slate-500">·</span>
               <span className="text-slate-400">{providerLabel}</span>
               <ChevronDown className="w-3.5 h-3.5 text-slate-500 ml-0.5" />

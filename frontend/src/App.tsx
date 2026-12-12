@@ -94,6 +94,7 @@ export const App: React.FC = () => {
   const [providerStatus, setProviderStatus] = useState<AIProviderStatus | null>(null);
   const [catalog, setCatalog] = useState<AIModelCatalogItem[]>(FALLBACK_CHAT_MODELS);
   const [selectedModel, setSelectedModel] = useState<string>('gemma3:1b');
+  const [activeRoutedModel, setActiveRoutedModel] = useState<string | null>(null);
   const [autoRouting, setAutoRouting] = useState<boolean>(true);
   const [confirmedRestrictedModels, setConfirmedRestrictedModels] = useState<Record<string, boolean>>({});
   const [pendingConfirmModel, setPendingConfirmModel] = useState<AIModelCatalogItem | null>(null);
@@ -316,6 +317,7 @@ export const App: React.FC = () => {
           providerStatus={providerStatus}
           catalog={catalog}
           selectedModel={selectedModel}
+          activeRoutedModel={activeRoutedModel}
           autoRouting={autoRouting}
           onToggleAutoRouting={() => setAutoRouting((prev) => !prev)}
           isBusy={isBusy}
@@ -390,6 +392,7 @@ export const App: React.FC = () => {
                 onBusyChange={setIsBusy}
                 onRefreshMetadata={refreshMetadata}
                 onUpdateModelSync={(m) => setSelectedModel(m)}
+                onActiveRoutedModelChange={setActiveRoutedModel}
                 externalPrompt={pendingExternalPrompt}
                 onClearExternalPrompt={() => setPendingExternalPrompt(null)}
               />

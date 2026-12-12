@@ -154,4 +154,9 @@ test('api.ts attaches X-NEXUS-Token and enforces user_typed / shutdown headers',
   assert.equal(calls[1].url, 'http://127.0.0.1:8765/api/system/shutdown');
   assert.equal(calls[1].init.headers.get('X-NEXUS-Token'), 'test-secret-token-123');
   assert.equal(calls[1].init.headers.get('X-NEXUS-Confirm'), 'shutdown');
+
+  await api.system.selfQuery('how much RAM is free?', 'user_typed');
+  assert.equal(calls[2].url, 'http://127.0.0.1:8765/api/system/self-query');
+  assert.equal(calls[2].init.headers.get('X-NEXUS-Token'), 'test-secret-token-123');
+  assert.deepEqual(JSON.parse(calls[2].init.body), { message: 'how much RAM is free?', input_source: 'user_typed' });
 });

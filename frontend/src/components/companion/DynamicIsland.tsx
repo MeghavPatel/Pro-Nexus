@@ -148,6 +148,16 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
       }
     } catch (_) {}
 
+    // Route through Self-Knowledge Router BEFORE LLM chat
+    try {
+      const selfRes = await api.system.selfQuery(prompt, 'user_typed');
+      if (selfRes.handled && selfRes.reply) {
+        setQuickReply(selfRes.reply);
+        setIsStreaming(false);
+        return;
+      }
+    } catch (_) {}
+
     const controller = new AbortController();
     abortRef.current = controller;
 

@@ -23,6 +23,7 @@ import {
   ApprovalScope,
   FreeToolsCatalogResponse,
   ModelBenchmarkEntry,
+  SelfQueryResponse,
   TaskAssignmentsResponse
 } from '../types';
 
@@ -123,6 +124,16 @@ export const api = {
       const headers = await buildAuthHeaders(undefined, { 'X-NEXUS-Confirm': 'shutdown' });
       const res = await nexusFetch(`${API_BASE}/system/shutdown`, { method: 'POST', headers });
       if (!res.ok) throw new Error(`HTTP ${res.status}: Shutdown failed`);
+      return await res.json();
+    },
+    selfQuery: async (message: string, inputSource: string = 'user_typed'): Promise<SelfQueryResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/system/self-query`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ message, input_source: inputSource })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
     },
   },
@@ -374,6 +385,7 @@ export const api = {
         error?: string;
         tokens_per_second?: number;
         eval_count?: number;
+        truncated?: boolean;
       }) => void,
       modelName: string = 'gemma3:1b',
       signal?: AbortSignal,

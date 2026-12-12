@@ -75,6 +75,7 @@ interface ConversationWorkspaceProps {
   onBusyChange: (busy: boolean) => void;
   onRefreshMetadata: (allowModelSync?: boolean) => Promise<any>;
   onUpdateModelSync: (modelName: string) => void;
+  onActiveRoutedModelChange?: (modelName: string | null) => void;
   externalPrompt?: string | null;
   onClearExternalPrompt?: () => void;
 }
@@ -161,6 +162,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   onBusyChange,
   onRefreshMetadata,
   onUpdateModelSync,
+  onActiveRoutedModelChange,
   externalPrompt,
   onClearExternalPrompt,
 }) => {
@@ -445,6 +447,45 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       }
     } catch (_) {}
 
+    // Self-Knowledge Router BEFORE chat LLM (active engine/models, free RAM/CPU, limits, recent logs)
+    try {
+      const selfRes = await api.system.selfQuery(
+        promptText,
+        isDirectUserTyped ? 'user_typed' : 'attached_context'
+      );
+      if (selfRes.handled && selfRes.reply) {
+        setMessages((prev) =>
+          prev.map((m) =>
+            m.id === assistantMsgId
+              ? {
+                  ...m,
+                  content: selfRes.reply || '',
+                  model: 'nexus-telemetry',
+                  provider: 'system',
+                  isMock: false,
+                  decisionReason: `Live NEXUS state (${selfRes.stage || 'stage_a'}: ${selfRes.intent})`,
+                }
+              : m
+          )
+        );
+        if (convId) {
+          try {
+            await api.conversations.appendMessage(convId, {
+              role: 'assistant',
+              content: selfRes.reply,
+              model_name: 'nexus-telemetry',
+              provider: 'system',
+            });
+            onConversationUpdated();
+          } catch (_) {}
+        }
+        isSendingRef.current = false;
+        setIsGenerating(false);
+        onBusyChange(false);
+        return;
+      }
+    } catch (_) {}
+
     const controller = new AbortController();
     abortControllerRef.current = controller;
 
@@ -463,6 +504,19 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       }
       routeReason = decision?.reason;
     } catch (_) {}
+
+    onActiveRoutedModelChange?.(effectiveModel);
+    setMessages((prev) =>
+      prev.map((m) =>
+        m.id === assistantMsgId
+          ? {
+              ...m,
+              model: effectiveModel,
+              decisionReason: routeReason,
+            }
+          : m
+      )
+    );
 
     let finalReplyText = '';
     let finalModel = effectiveModel;
@@ -512,13 +566,17 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
             finalProvider = chunk.provider || finalProvider;
             finalTps = chunk.tokens_per_second || finalTps;
             finalEvalCount = chunk.eval_count || finalEvalCount;
-            if (chunk.tokens_per_second) {
+            if (chunk.truncated) {
+              finalReplyText = `${finalReplyText}\n\n[Note: Reached max token limit — ask "continue" if you want more.]`;
+            }
+            if (chunk.tokens_per_second || chunk.truncated) {
               setMessages((prev) =>
                 prev.map((m) =>
                   m.id === assistantMsgId
                     ? {
                         ...m,
-                        tps: chunk.tokens_per_second,
+                        content: chunk.truncated ? finalReplyText : m.content,
+                        tps: chunk.tokens_per_second || m.tps,
                         model: finalModel,
                         provider: finalProvider,
                         isMock: chunk.is_mock ?? chunk.provider === 'mock',
@@ -595,6 +653,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
       abortControllerRef.current = null;
       isSendingRef.current = false;
+      onActiveRoutedModelChange?.(null);
       setIsGenerating(false);
       setIsStopping(false);
       onBusyChange(false);
@@ -801,7 +860,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                           )
                         ) : (
                           <span className="text-slate-500 text-xs">
-                            {isStopping ? 'Stopping generation...' : 'Thinking...'}
+                            {isStopping ? 'Stopping generation...' : `Thinking${m.model ? ` with ${m.model}` : ''}...`}
                           </span>
                         )}
                       </div>
