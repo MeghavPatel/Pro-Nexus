@@ -49,17 +49,20 @@ export const GrokBlob: React.FC<GrokBlobProps> = ({
   const dim = size === 'lg' ? 52 : size === 'md' ? 36 : 26;
   const isProcessing = state === 'processing';
   const isListening = state === 'listening';
+  const isSpeaking = state === 'speaking';
 
   return (
     <div
       className="relative shrink-0 select-none flex items-center justify-center animate-grok-float"
       style={{ width: dim, height: dim }}
     >
-      {/* Subtle outer iridescent aura when working or listening */}
+      {/* Subtle outer iridescent aura when working, listening, or speaking */}
       <div
         className={`absolute inset-0 rounded-full blur-md transition-opacity duration-300 ${
           isListening
-            ? 'bg-cyan-400/35 opacity-100'
+            ? 'bg-cyan-400/40 opacity-100 animate-pulse'
+            : isSpeaking
+            ? 'bg-emerald-400/40 opacity-100 animate-pulse'
             : isProcessing
             ? 'bg-violet-500/40 opacity-100 animate-pulse'
             : 'bg-violet-500/20 opacity-75'
@@ -83,20 +86,20 @@ export const GrokBlob: React.FC<GrokBlobProps> = ({
           </radialGradient>
 
           <linearGradient id={`rim-${uid}`} x1="6" y1="8" x2="58" y2="56" gradientUnits="userSpaceOnUse">
-            <stop offset="0%" stopColor={isListening ? '#67E8F9' : '#C4B5FD'} />
-            <stop offset="50%" stopColor="#8B5CF6" />
+            <stop offset="0%" stopColor={isListening ? '#67E8F9' : isSpeaking ? '#6EE7B7' : '#C4B5FD'} />
+            <stop offset="50%" stopColor={isSpeaking ? '#22D3EE' : '#8B5CF6'} />
             <stop offset="100%" stopColor="#22D3EE" />
           </linearGradient>
 
           <radialGradient id={`aurora-${uid}`} cx="50%" cy="55%" r="55%">
-            <stop offset="0%" stopColor={isListening ? '#22D3EE' : '#8B5CF6'} stopOpacity="0.45" />
+            <stop offset="0%" stopColor={isListening ? '#22D3EE' : isSpeaking ? '#34D399' : '#8B5CF6'} stopOpacity="0.45" />
             <stop offset="60%" stopColor="#38BDF8" stopOpacity="0.16" />
             <stop offset="100%" stopColor="#090B11" stopOpacity="0" />
           </radialGradient>
 
           <linearGradient id={`eye-${uid}`} x1="0" y1="0" x2="0" y2="1">
             <stop offset="0%" stopColor="#FFFFFF" />
-            <stop offset="100%" stopColor={isListening ? '#A5F3FC' : '#DDD6FE'} />
+            <stop offset="100%" stopColor={isListening ? '#A5F3FC' : isSpeaking ? '#A7F3D0' : '#DDD6FE'} />
           </linearGradient>
         </defs>
 
@@ -109,7 +112,7 @@ export const GrokBlob: React.FC<GrokBlobProps> = ({
         />
 
         {/* Swirling cosmic nebula core */}
-        <g className={isProcessing || isListening ? 'animate-grok-swirl origin-center' : ''} opacity="0.88">
+        <g className={isProcessing || isListening || isSpeaking ? 'animate-grok-swirl origin-center' : ''} opacity="0.88">
           <ellipse cx="32" cy="35" rx="20" ry="15" fill={`url(#aurora-${uid})`} />
         </g>
 

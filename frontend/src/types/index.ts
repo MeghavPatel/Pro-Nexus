@@ -691,7 +691,63 @@ export interface ResourceLimits {
   };
 }
 
-export type CompanionEyeState = 'idle' | 'blink' | 'look_left' | 'look_right' | 'listening' | 'processing' | 'happy';
+export type CompanionEyeState = 'idle' | 'blink' | 'look_left' | 'look_right' | 'listening' | 'processing' | 'speaking' | 'happy';
+
+export interface VoiceSettings {
+  tts_enabled: boolean;
+  speak_main_chat: boolean;
+  stt_model: 'tiny' | 'base' | 'base.en' | 'small';
+  tts_rate: number;
+  preferred_tts: 'auto' | 'kokoro' | 'piper' | 'sapi5';
+}
+
+export interface VoiceStatus {
+  mode: 'push_to_talk_only';
+  passive_listening: boolean;
+  is_speaking: boolean;
+  is_transcribing: boolean;
+  last_stt_ms: number | null;
+  last_tts_ms: number | null;
+  last_stt_engine: string | null;
+  last_tts_engine: string | null;
+  limits: {
+    max_audio_bytes: number;
+    max_text_chars: number;
+  };
+  engines: {
+    stt: {
+      ready: boolean;
+      active_engine: string | null;
+      installed_engines: string[];
+      sounddevice_ready?: boolean;
+      install_hint?: string | null;
+    };
+    tts: {
+      ready: boolean;
+      active_engine: string | null;
+      installed_engines: string[];
+      install_hint?: string | null;
+    };
+  };
+  settings: VoiceSettings;
+}
+
+export interface VoiceTranscribeResponse {
+  text: string;
+  language: string;
+  engine: string;
+  model: string;
+  stt_ms: number;
+  input_source: string;
+}
+
+export interface VoiceSpeakResponse {
+  started: boolean;
+  engine: string | null;
+  truncated: boolean;
+  chars?: number;
+  reason?: string;
+}
 
 export interface AIModelCatalogItem {
   name: string;

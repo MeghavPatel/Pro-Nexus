@@ -24,7 +24,11 @@ import {
   FreeToolsCatalogResponse,
   ModelBenchmarkEntry,
   SelfQueryResponse,
-  TaskAssignmentsResponse
+  TaskAssignmentsResponse,
+  VoiceSettings,
+  VoiceSpeakResponse,
+  VoiceStatus,
+  VoiceTranscribeResponse
 } from '../types';
 
 const API_BASE = 'http://127.0.0.1:8765/api';
@@ -705,6 +709,79 @@ export const api = {
         body: JSON.stringify({ tool_id: toolId, query })
       });
       const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+  },
+
+  voice: {
+    status: (): Promise<VoiceStatus> =>
+      safeFetch<VoiceStatus>(`${API_BASE}/voice/status`, undefined, {
+        mode: 'push_to_talk_only',
+        passive_listening: false,
+        is_speaking: false,
+        is_transcribing: false,
+        last_stt_ms: null,
+        last_tts_ms: null,
+        last_stt_engine: null,
+        last_tts_engine: null,
+        limits: { max_audio_bytes: 10 * 1024 * 1024, max_text_chars: 1500 },
+        engines: {
+          stt: { ready: false, active_engine: null, installed_engines: [] },
+          tts: { ready: false, active_engine: null, installed_engines: [] }
+        },
+        settings: {
+          tts_enabled: true,
+          speak_main_chat: false,
+          stt_model: 'base',
+          tts_rate: 185,
+          preferred_tts: 'auto'
+        }
+      }),
+    updateSettings: async (settings: Partial<VoiceSettings>) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/voice/settings`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(settings)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data as { status: string; settings: VoiceSettings; voice: VoiceStatus };
+    },
+    transcribe: async (audioBlob: Blob, filename: string = 'recording.wav', language?: string): Promise<VoiceTranscribeResponse> => {
+      const form = new FormData();
+      form.append('file', audioBlob, filename);
+      form.append('input_source', 'voice_user');
+      if (language) form.append('language', language);
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/voice/transcribe`, {
+        method: 'POST',
+        headers,
+        body: form
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    speak: async (text: string, source: 'voice' | 'main_chat' = 'voice', force: boolean = false): Promise<VoiceSpeakResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/voice/speak`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text, source, force })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    stop: async (): Promise<{ stopped: boolean }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/voice/stop`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json().catch(() => ({ stopped: false }));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       return data;
     }

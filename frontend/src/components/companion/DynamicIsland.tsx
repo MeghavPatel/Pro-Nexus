@@ -1,8 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
-import { ArrowUpRight, Check, Clipboard, Copy, Globe, Minus, Play, Square, Send, X } from 'lucide-react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { ArrowUpRight, Check, Clipboard, Copy, Globe, Mic, MicOff, Minus, Play, Square, Send, Volume2, VolumeX, X } from 'lucide-react';
 import { GrokBlob } from './GrokBlob';
 import { BackgroundTaskState, CompanionEyeState, Level2RouteResponse } from '../../types';
 import { api } from '../../services/api';
+import { usePushToTalk } from '../../hooks/usePushToTalk';
 
 interface DynamicIslandProps {
   onOpenMain?: () => void;
@@ -34,12 +35,59 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   const [pendingRoute, setPendingRoute] = useState<Level2RouteResponse | null>(null);
   const [pendingPageUrl, setPendingPageUrl] = useState<string | null>(null);
   const [isStreaming, setIsStreaming] = useState(false);
+  const [ttsEnabled, setTtsEnabled] = useState(true);
+  const [isSpeaking, setIsSpeaking] = useState(false);
   const abortRef = useRef<AbortController | null>(null);
   const clickTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const speakTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const voiceSubmitRef = useRef<(prompt: string) => void>(() => {});
+
+  const maybeSpeakReply = useCallback(
+    async (text: string, origin: 'user_typed' | 'voice_user') => {
+      if (!ttsEnabled || origin !== 'voice_user' || !text.trim()) return;
+      try {
+        setIsSpeaking(true);
+        const res = await api.voice.speak(text, 'voice');
+        if (!res.started) {
+          setIsSpeaking(false);
+        } else {
+          if (speakTimerRef.current) clearTimeout(speakTimerRef.current);
+          speakTimerRef.current = setTimeout(() => setIsSpeaking(false), 12000);
+        }
+      } catch (_) {
+        setIsSpeaking(false);
+      }
+    },
+    [ttsEnabled]
+  );
+
+  const ptt = usePushToTalk({
+    onTranscript: (text) => {
+      setIsExpanded(true);
+      voiceSubmitRef.current(text);
+    },
+    onError: (msg) => {
+      setIsExpanded(true);
+      setQuickReply(msg);
+    },
+  });
+
+  useEffect(() => {
+    void api.voice.status().then((st) => {
+      if (typeof st?.settings?.tts_enabled === 'boolean') {
+        setTtsEnabled(st.settings.tts_enabled);
+      }
+    });
+  }, []);
 
   useEffect(() => {
     const off = window.nexusAPI?.companion?.onStateChange?.((payload) => {
       if (!payload || typeof payload !== 'object') return;
+      if (payload.type === 'voice_ptt_trigger') {
+        setIsExpanded(true);
+        ptt.toggleRecording();
+        return;
+      }
       if (payload.type === 'background_task') {
         setBgTask({
           active: Boolean(payload.active),
@@ -53,11 +101,12 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     return () => {
       if (off) off();
       if (clickTimerRef.current) clearTimeout(clickTimerRef.current);
+      if (speakTimerRef.current) clearTimeout(speakTimerRef.current);
       abortRef.current?.abort();
     };
-  }, []);
+  }, [ptt.toggleRecording]);
 
-  const hasAnswerOrCard = Boolean(quickReply || isStreaming || pendingRoute || pendingPageUrl);
+  const hasAnswerOrCard = Boolean(quickReply || isStreaming || ptt.isRecording || ptt.isTranscribing || pendingRoute || pendingPageUrl);
 
   useEffect(() => {
     if (window.location.hash === '#companion') {
@@ -69,14 +118,24 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     }
   }, [isExpanded, hasAnswerOrCard]);
 
-  const effectiveRunning = Boolean(bgTask.active || activeTask || isStreaming);
-  const eyeState: CompanionEyeState = isStreaming
+  const effectiveRunning = Boolean(bgTask.active || activeTask || isStreaming || ptt.isRecording || ptt.isTranscribing || isSpeaking);
+  const eyeState: CompanionEyeState = ptt.isRecording
+    ? 'listening'
+    : ptt.isTranscribing || isStreaming
     ? 'processing'
+    : isSpeaking
+    ? 'speaking'
     : effectiveRunning
     ? 'listening'
     : 'idle';
 
-  const statusHeadline = isStreaming
+  const statusHeadline = ptt.isRecording
+    ? 'Listening (Push-to-Talk)...'
+    : ptt.isTranscribing
+    ? 'Transcribing locally...'
+    : isSpeaking
+    ? 'Speaking reply...'
+    : isStreaming
     ? 'Thinking locally...'
     : bgTask.active && bgTask.title
     ? bgTask.title
@@ -97,6 +156,11 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
   };
 
   const handleStop = () => {
+    if (ptt.isRecording) {
+      void ptt.stopAndTranscribe();
+    }
+    void api.voice.stop().catch(() => {});
+    setIsSpeaking(false);
     if (abortRef.current) {
       abortRef.current.abort();
       abortRef.current = null;
@@ -114,11 +178,12 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     }
   };
 
-  const handleQuickSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    const prompt = quickPrompt.trim();
+  const submitQuickPromptText = async (rawPrompt: string, origin: 'user_typed' | 'voice_user' = 'user_typed') => {
+    const prompt = rawPrompt.trim();
     if (!prompt || isStreaming) return;
 
+    void api.voice.stop().catch(() => {});
+    setIsSpeaking(false);
     setQuickPrompt('');
     setQuickReply('');
     setPendingRoute(null);
@@ -129,21 +194,25 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     const sumUrlMatch = prompt.match(/^(?:summarize|explain|read)\s+(https:\/\/[^\s]+)$/i);
     if (sumUrlMatch) {
       setPendingPageUrl(sumUrlMatch[1]);
-      setQuickReply(`Ready to fetch & summarize ${sumUrlMatch[1]} cleanly. Approve below.`);
+      const msg = `Ready to fetch & summarize ${sumUrlMatch[1]} cleanly. Approve below.`;
+      setQuickReply(msg);
+      void maybeSpeakReply(msg, origin);
       return;
     }
 
     setIsStreaming(true);
 
-    // Route through Level 2 Actions BEFORE LLM chat
+    // Route through Level 2 Actions BEFORE LLM chat (voice transcripts remain guarded via user_typed gate only when approved or safe allowlisted)
     try {
       const routeRes = await api.actions.route(prompt, 'user_typed');
       if (routeRes.handled) {
-        setQuickReply(routeRes.reply || 'Done.');
+        const replyMsg = routeRes.reply || 'Done.';
+        setQuickReply(replyMsg);
         if (routeRes.mode === 'plan_pending' || routeRes.mode === 'needs_confirmation') {
           setPendingRoute(routeRes);
         }
         setIsStreaming(false);
+        void maybeSpeakReply(replyMsg, origin);
         return;
       }
     } catch (_) {}
@@ -154,6 +223,7 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
       if (selfRes.handled && selfRes.reply) {
         setQuickReply(selfRes.reply);
         setIsStreaming(false);
+        void maybeSpeakReply(selfRes.reply, origin);
         return;
       }
     } catch (_) {}
@@ -179,13 +249,16 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
       }
     } catch (_) {}
 
+    let streamedText = '';
     try {
       await api.ai.streamChat(
         [{ role: 'user', content: prompt }],
         (chunk) => {
           if (chunk.token) {
+            streamedText += chunk.token;
             setQuickReply((prev) => prev + chunk.token);
           } else if (chunk.error) {
+            streamedText = chunk.error;
             setQuickReply(chunk.error);
           }
         },
@@ -193,6 +266,9 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
         controller.signal,
         miniConfirmed
       );
+      if (streamedText.trim()) {
+        void maybeSpeakReply(streamedText, origin);
+      }
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
         setQuickReply(err?.message || 'Could not reach local AI engine.');
@@ -201,6 +277,15 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
       abortRef.current = null;
       setIsStreaming(false);
     }
+  };
+
+  voiceSubmitRef.current = (text: string) => {
+    void submitQuickPromptText(text, 'voice_user');
+  };
+
+  const handleQuickSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    await submitQuickPromptText(quickPrompt, 'user_typed');
   };
 
   const handleSummarizePageFetch = async (urlToFetch: string) => {
@@ -350,6 +435,24 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
               {statusHeadline}
             </h4>
             <div className="flex items-center gap-0.5 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const next = !ttsEnabled;
+                  setTtsEnabled(next);
+                  if (!next) {
+                    void api.voice.stop().catch(() => {});
+                    setIsSpeaking(false);
+                  }
+                  void api.voice.updateSettings({ tts_enabled: next }).catch(() => {});
+                }}
+                className={`p-0.5 rounded transition-colors ${
+                  ttsEnabled ? 'text-cyan-300 hover:text-white' : 'text-slate-500 hover:text-slate-300'
+                }`}
+                title={ttsEnabled ? 'Voice replies ON (click to mute)' : 'Voice replies muted'}
+              >
+                {ttsEnabled ? <Volume2 className="w-3.5 h-3.5" /> : <VolumeX className="w-3.5 h-3.5" />}
+              </button>
               <button
                 type="button"
                 onClick={() => setIsExpanded(false)}
@@ -505,17 +608,36 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
           <button
             type="button"
             onClick={() => void handleExplainClipboard()}
-            disabled={isStreaming}
+            disabled={isStreaming || ptt.isRecording}
             className="text-slate-400 hover:text-cyan-300 disabled:opacity-35 transition-colors"
             title="Summarize copied text or HTTPS page URL"
           >
             <Clipboard className="w-3.5 h-3.5" />
           </button>
+          <button
+            type="button"
+            onClick={ptt.toggleRecording}
+            disabled={isStreaming || ptt.isTranscribing}
+            className={`transition-colors ${
+              ptt.isRecording
+                ? 'text-red-400 animate-pulse'
+                : ptt.isTranscribing
+                ? 'text-amber-300'
+                : 'text-slate-400 hover:text-cyan-300'
+            } disabled:opacity-35`}
+            title={ptt.isRecording ? 'Stop Push-to-Talk recording (Alt+Shift+V)' : 'Push-to-Talk voice input (Alt+Shift+V)'}
+          >
+            {ptt.isRecording ? <MicOff className="w-3.5 h-3.5" /> : <Mic className="w-3.5 h-3.5" />}
+          </button>
           <input
             type="text"
             value={quickPrompt}
             onChange={(e) => setQuickPrompt(e.target.value)}
-            placeholder="Ask a question, summarize https://..., or run command..."
+            placeholder={
+              ptt.isRecording
+                ? 'Listening... click Mic to transcribe'
+                : 'Ask a question, summarize https://..., or run command...'
+            }
             className="flex-1 bg-transparent text-[11.5px] text-white placeholder:text-slate-500 focus:outline-none"
           />
           <button

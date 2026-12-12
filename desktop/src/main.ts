@@ -8,6 +8,7 @@ import {
   Menu,
   nativeImage,
   screen,
+  session,
   shell,
   Tray,
 } from 'electron';
@@ -726,6 +727,11 @@ if (!gotSingleInstanceLock) {
 app.whenReady().then(async () => {
   if (!gotSingleInstanceLock) return;
   Menu.setApplicationMenu(null);
+  // Explicit Push-to-Talk microphone permission policy: grant only 'media' from trusted local windows
+  session.defaultSession.setPermissionRequestHandler((webContents, permission, callback) => {
+    const trusted = isTrustedUrl(webContents.getURL() || '');
+    callback(trusted && permission === 'media');
+  });
   await processMgr.startBackend(ROOT_DIR, SESSION_TOKEN);
   await createMainWindow();
   await createCompanionWindow();
@@ -742,6 +748,19 @@ app.whenReady().then(async () => {
     });
   } catch (err) {
     console.warn('[Main] Could not register Alt+Space shortcut:', err);
+  }
+
+  // Global hotkey Alt+Shift+V triggers Push-to-Talk voice toggle in the active NEXUS window
+  try {
+    globalShortcut.register('Alt+Shift+V', () => {
+      if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
+        companionWindow.webContents.send('companion:state-update', { type: 'voice_ptt_trigger' });
+      } else if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send('companion:state-update', { type: 'voice_ptt_trigger' });
+      }
+    });
+  } catch (err) {
+    console.warn('[Main] Could not register Alt+Shift+V shortcut:', err);
   }
 
   app.on('activate', () => {

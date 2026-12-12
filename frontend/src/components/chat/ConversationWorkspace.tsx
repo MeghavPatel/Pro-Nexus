@@ -8,6 +8,8 @@ import {
   Copy,
   Edit3,
   FileText,
+  Mic,
+  MicOff,
   Paperclip,
   Play,
   Plus,
@@ -15,10 +17,13 @@ import {
   Sparkles,
   Square,
   User,
+  Volume2,
+  VolumeX,
   X,
   Zap
 } from 'lucide-react';
 import { api } from '../../services/api';
+import { usePushToTalk } from '../../hooks/usePushToTalk';
 import {
   AIModelCatalogItem,
   AIProviderStatus,
@@ -172,7 +177,31 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   const [isGenerating, setIsGenerating] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [voiceNotice, setVoiceNotice] = useState<string | null>(null);
   const [resourceAlert, setResourceAlert] = useState<{ type: string; text: string } | null>(null);
+
+  const ptt = usePushToTalk({
+    onTranscript: (text) => {
+      nonActionDraftRef.current = false;
+      setVoiceNotice(null);
+      setInput((prev) => (prev.trim() ? `${prev.trim()} ${text}` : text));
+    },
+    onError: (msg) => {
+      setVoiceNotice(msg);
+    },
+  });
+
+  useEffect(() => {
+    const off = window.nexusAPI?.companion?.onStateChange?.((payload) => {
+      if (payload?.type === 'voice_ptt_trigger') {
+        ptt.toggleRecording();
+      }
+    });
+    return () => {
+      if (off) off();
+    };
+  }, [ptt.toggleRecording]);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -268,6 +297,29 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       setCopiedMsgId(id);
       setTimeout(() => setCopiedMsgId((cur) => (cur === id ? null : cur)), 1500);
     } catch (_) {}
+  };
+
+  const handleToggleReadAloud = async (id: string, content: string) => {
+    setVoiceNotice(null);
+    if (speakingMsgId === id) {
+      await api.voice.stop().catch(() => {});
+      setSpeakingMsgId(null);
+      return;
+    }
+    try {
+      setSpeakingMsgId(id);
+      const res = await api.voice.speak(content, 'main_chat', true);
+      if (!res.started) {
+        setSpeakingMsgId(null);
+      } else {
+        setTimeout(() => {
+          setSpeakingMsgId((cur) => (cur === id ? null : cur));
+        }, 15000);
+      }
+    } catch (err) {
+      setSpeakingMsgId(null);
+      setVoiceNotice(err instanceof Error ? err.message : 'TTS playback unavailable');
+    }
   };
 
   const handlePlanDecision = async (
@@ -1133,6 +1185,24 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                           )}
                           <button
                             type="button"
+                            onClick={() => void handleToggleReadAloud(m.id, m.content)}
+                            className="opacity-0 group-hover:opacity-100 hover:text-cyan-300 transition-opacity flex items-center gap-1"
+                            title={speakingMsgId === m.id ? 'Stop speaking' : 'Read aloud offline'}
+                          >
+                            {speakingMsgId === m.id ? (
+                              <>
+                                <VolumeX className="w-3 h-3 text-cyan-300" />
+                                <span className="text-cyan-300">Stop</span>
+                              </>
+                            ) : (
+                              <>
+                                <Volume2 className="w-3 h-3" />
+                                <span>Speak</span>
+                              </>
+                            )}
+                          </button>
+                          <button
+                            type="button"
                             onClick={() => handleCopyMessage(m.id, m.content)}
                             className="opacity-0 group-hover:opacity-100 hover:text-slate-200 transition-opacity flex items-center gap-1"
                             title="Copy response"
@@ -1179,6 +1249,14 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         )}
 
         <div className="glass-composer rounded-full px-3 py-1.5 flex items-center gap-2 transition-colors focus-within:border-white/25 relative">
+          {voiceNotice && (
+            <div className="absolute left-4 -top-7 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-[11px] text-amber-200 flex items-center gap-1.5">
+              <span>{voiceNotice}</span>
+              <button type="button" onClick={() => setVoiceNotice(null)} className="hover:text-white">
+                <X className="w-3 h-3" />
+              </button>
+            </div>
+          )}
           <input
             ref={fileInputRef}
             type="file"
@@ -1247,6 +1325,28 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
             }
             className="flex-1 bg-transparent border-none text-[13.5px] text-slate-100 placeholder:text-slate-500 py-1.5 focus:outline-none resize-none max-h-28 disabled:opacity-50"
           />
+
+          <button
+            type="button"
+            onClick={ptt.toggleRecording}
+            disabled={isBusy || ptt.isTranscribing}
+            className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+              ptt.isRecording
+                ? 'bg-red-500/25 border border-red-500/50 text-red-300 animate-pulse'
+                : ptt.isTranscribing
+                ? 'bg-amber-500/20 text-amber-300'
+                : 'text-slate-400 hover:text-cyan-300 hover:bg-white/[0.05]'
+            } disabled:opacity-30`}
+            title={
+              ptt.isRecording
+                ? 'Stop recording & transcribe (Alt+Shift+V)'
+                : ptt.isTranscribing
+                ? 'Transcribing offline...'
+                : 'Push-to-Talk voice input (Alt+Shift+V)'
+            }
+          >
+            {ptt.isRecording ? <MicOff className="w-4 h-4" /> : <Mic className="w-4 h-4" />}
+          </button>
 
           {isBusy ? (
             <button

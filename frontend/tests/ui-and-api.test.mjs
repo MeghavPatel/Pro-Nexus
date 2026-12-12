@@ -194,4 +194,30 @@ test('SettingsView derives hardware-scaled RAM presets without exceeding host RA
   );
   assert.ok(settings16Html.includes('Max selectable: 12 GB'));
   assert.equal(settings16Html.includes('>32 GB<'), false);
+  assert.ok(settings16Html.includes('Voice Intelligence'));
+  assert.ok(settings16Html.includes('Push-to-Talk Only'));
+});
+
+test('GrokBlob speaking state, WAV encoder, and VoiceSettingsCard render cleanly', async () => {
+  const { GrokBlob } = await importTsxModule('src/components/companion/GrokBlob.tsx');
+  const { encodeMonoWav16k } = await importTsxModule('src/hooks/usePushToTalk.ts');
+  const { VoiceSettingsCard } = await importTsxModule('src/components/settings/VoiceSettingsCard.tsx');
+
+  const speakingHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(GrokBlob, { state: 'speaking', size: 'md' })
+  );
+  assert.ok(speakingHtml.includes('animate-grok-swirl'));
+  assert.ok(speakingHtml.includes('bg-emerald-400/40'));
+
+  const voiceHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(VoiceSettingsCard, {}));
+  assert.ok(voiceHtml.includes('Push-to-Talk Only'));
+  assert.ok(voiceHtml.includes('Alt+Shift+V'));
+
+  const wavBlob = encodeMonoWav16k([new Float32Array(4800)], 48000);
+  const bytes = new Uint8Array(await wavBlob.arrayBuffer());
+  assert.equal(wavBlob.type, 'audio/wav');
+  assert.equal(String.fromCharCode(...bytes.slice(0, 4)), 'RIFF');
+  assert.equal(String.fromCharCode(...bytes.slice(8, 12)), 'WAVE');
+  // 4800 samples at 48kHz downsampled 3:1 -> 1600 samples * 2 bytes + 44 header = 3244 bytes
+  assert.equal(bytes.length, 3244);
 });
