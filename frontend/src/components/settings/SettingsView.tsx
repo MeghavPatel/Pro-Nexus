@@ -19,23 +19,77 @@ interface SettingsViewProps {
   onExitApp: () => void;
 }
 
+export function deriveHardwareRamBounds(metricsTotalRamGb?: number | null, backendBounds?: ResourceLimits['ram_bounds']) {
+  const minFloor = backendBounds?.min_ram_gb ?? 2.0;
+  const detectedTotal =
+    backendBounds?.detected_total_ram_gb ??
+    (typeof metricsTotalRamGb === 'number' && Number.isFinite(metricsTotalRamGb) && metricsTotalRamGb > 0.5
+      ? Number(metricsTotalRamGb.toFixed(2))
+      : null);
+
+  let maxRamGb = backendBounds?.max_ram_gb;
+  if (typeof maxRamGb !== 'number' || !Number.isFinite(maxRamGb)) {
+    if (detectedTotal === null) {
+      maxRamGb = 8.0;
+    } else {
+      const headroomCap = Math.max(minFloor, detectedTotal - minFloor);
+      const ratioCap = detectedTotal * 0.75;
+      const rawCap = Math.min(ratioCap, headroomCap);
+      const roundedHalf = Math.round(rawCap * 2) / 2;
+      maxRamGb = Math.max(minFloor, Math.min(roundedHalf, detectedTotal));
+    }
+  }
+
+  const candidatePresets = [2, 4, 6, 8, 12, 16, 24, 32, 48, 64, 96];
+  const presetCap = detectedTotal !== null ? Math.min(maxRamGb, detectedTotal) : maxRamGb;
+  const presets = (backendBounds?.presets_gb?.length
+    ? backendBounds.presets_gb
+    : candidatePresets.filter((v) => v >= minFloor && v <= presetCap)
+  ).filter((v) => v >= minFloor && v <= presetCap);
+
+  return {
+    minRamGb: minFloor,
+    maxRamGb,
+    detectedTotalRamGb: detectedTotal,
+    presetsGb: presets.length > 0 ? presets : [minFloor],
+  };
+}
+
 export const SettingsView: React.FC<SettingsViewProps> = ({ metrics, onExitApp }) => {
   const [limits, setLimits] = useState<ResourceLimits>({
-    max_cpu_percent: 85,
-    min_ram_gb: 1.5,
+    max_cpu_percent: 80,
+    min_ram_gb: 2.0,
     max_concurrent_tasks: 2,
+    mute_resource_notifications: false,
     active_workers: []
   });
   const [savedSuccess, setSavedSuccess] = useState(false);
+  const [limitsError, setLimitsError] = useState<string | null>(null);
 
   useEffect(() => {
     api.resources.getLimits().then(setLimits);
   }, []);
 
-  const handleSaveLimits = async () => {
-    await api.resources.updateLimits(limits);
-    setSavedSuccess(true);
-    setTimeout(() => setSavedSuccess(false), 3000);
+  const ramBounds = deriveHardwareRamBounds(metrics.ram_total_gb, limits.ram_bounds);
+  const minCpuBound = limits.cpu_bounds?.min_cpu_percent ?? 40;
+  const maxCpuBound = limits.cpu_bounds?.max_cpu_percent ?? limits.hard_boundaries?.max_cpu_percent ?? 80;
+  const effectiveCpuValue = Math.min(maxCpuBound, Math.max(minCpuBound, limits.max_cpu_percent));
+  const effectiveRamValue = Math.min(ramBounds.maxRamGb, Math.max(ramBounds.minRamGb, limits.min_ram_gb));
+
+  const handleToggleMuteAlerts = async () => {
+    const next = !limits.mute_resource_notifications;
+    setLimitsError(null);
+    setLimits((prev) => ({ ...prev, mute_resource_notifications: next }));
+    try {
+      const res = await api.resources.updateLimits({ mute_resource_notifications: next });
+      if (res?.limits) {
+        setLimits((prev) => ({ ...prev, ...res.limits }));
+      }
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 3000);
+    } catch (err) {
+      setLimitsError(err instanceof Error ? err.message : 'Failed to update alert setting');
+    }
   };
 
   const resourceRules = [
@@ -123,34 +177,67 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ metrics, onExitApp }
         <div className="space-y-4">
           <div>
             <div className="flex justify-between text-xs text-nexus-muted mb-1.5">
-              <span>Maximum Allowed CPU Utilization Before Throttling</span>
-              <span className="font-mono text-nexus-text">{limits.max_cpu_percent}%</span>
+              <span>Maximum Allowed CPU Utilization Before Throttling (Hard Cap: {maxCpuBound}%)</span>
+              <span className="font-mono text-nexus-text">{effectiveCpuValue}%</span>
             </div>
             <input
               type="range"
-              min="50"
-              max="95"
+              min={minCpuBound}
+              max={maxCpuBound}
               step="5"
-              value={limits.max_cpu_percent}
-              onChange={(e) => setLimits({ ...limits, max_cpu_percent: Number(e.target.value) })}
+              value={effectiveCpuValue}
+              onChange={(e) => {
+                setLimitsError(null);
+                setLimits({ ...limits, max_cpu_percent: Number(e.target.value) });
+              }}
               className="w-full accent-lavender cursor-pointer"
             />
           </div>
 
           <div>
-            <div className="flex justify-between text-xs text-nexus-muted mb-1.5">
-              <span>Minimum Guaranteed Free RAM Floor</span>
-              <span className="font-mono text-nexus-text">{limits.min_ram_gb} GB</span>
+            <div className="flex justify-between items-center text-xs text-nexus-muted mb-1.5 gap-2">
+              <span>
+                Minimum Guaranteed Free RAM Floor
+                {ramBounds.detectedTotalRamGb !== null && (
+                  <span className="text-[11px] text-slate-400 ml-1.5">
+                    (Detected PC RAM: {ramBounds.detectedTotalRamGb} GB · Max selectable: {ramBounds.maxRamGb} GB)
+                  </span>
+                )}
+              </span>
+              <span className="font-mono text-nexus-text shrink-0">{effectiveRamValue} GB</span>
             </div>
             <input
               type="range"
-              min="1.0"
-              max="4.0"
+              min={ramBounds.minRamGb}
+              max={ramBounds.maxRamGb}
               step="0.5"
-              value={limits.min_ram_gb}
-              onChange={(e) => setLimits({ ...limits, min_ram_gb: Number(e.target.value) })}
+              value={effectiveRamValue}
+              onChange={(e) => {
+                setLimitsError(null);
+                setLimits({ ...limits, min_ram_gb: Number(e.target.value) });
+              }}
               className="w-full accent-lavender cursor-pointer"
             />
+            <div className="flex flex-wrap items-center gap-1.5 mt-2">
+              <span className="text-[11px] text-nexus-muted mr-1">Hardware-matched presets:</span>
+              {ramBounds.presetsGb.map((preset) => (
+                <button
+                  key={preset}
+                  type="button"
+                  onClick={() => {
+                    setLimitsError(null);
+                    setLimits({ ...limits, min_ram_gb: preset });
+                  }}
+                  className={`px-2 py-0.5 rounded-lg text-[11px] font-mono border transition-colors ${
+                    effectiveRamValue === preset
+                      ? 'bg-lavender/20 border-lavender/50 text-lavender-light'
+                      : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+                  }`}
+                >
+                  {preset} GB
+                </button>
+              ))}
+            </div>
           </div>
 
           <div>
@@ -164,14 +251,63 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ metrics, onExitApp }
               max="4"
               step="1"
               value={limits.max_concurrent_tasks}
-              onChange={(e) => setLimits({ ...limits, max_concurrent_tasks: Number(e.target.value) })}
+              onChange={(e) => {
+                setLimitsError(null);
+                setLimits({ ...limits, max_concurrent_tasks: Number(e.target.value) });
+              }}
               className="w-full accent-lavender cursor-pointer"
             />
           </div>
+
+          <div className="pt-2 border-t border-white/5 flex items-center justify-between gap-4">
+            <div>
+              <span className="text-xs font-medium text-nexus-text block">
+                Mute CPU / RAM Resource Alerts in Chat
+              </span>
+              <span className="text-[11px] text-nexus-muted">
+                When muted, NEXUS still falls back safely to lighter models without showing resource alert banners.
+              </span>
+            </div>
+            <button
+              type="button"
+              onClick={() => void handleToggleMuteAlerts()}
+              className={`px-3 py-1.5 rounded-xl border text-xs font-semibold shrink-0 transition-colors ${
+                limits.mute_resource_notifications
+                  ? 'bg-amber-500/20 border-amber-500/40 text-amber-200'
+                  : 'bg-white/5 border-white/10 text-slate-300 hover:bg-white/10'
+              }`}
+            >
+              {limits.mute_resource_notifications ? 'Muted' : 'Active'}
+            </button>
+          </div>
         </div>
 
+        {limitsError && (
+          <div className="flex items-center gap-2 px-3 py-2 rounded-xl bg-red-500/10 border border-red-500/30 text-xs text-red-300">
+            <AlertOctagon className="w-4 h-4 shrink-0" />
+            <span>{limitsError}</span>
+          </div>
+        )}
+
         <button
-          onClick={handleSaveLimits}
+          onClick={async () => {
+            setLimitsError(null);
+            try {
+              const res = await api.resources.updateLimits({
+                max_cpu_percent: effectiveCpuValue,
+                min_ram_gb: effectiveRamValue,
+                max_concurrent_tasks: limits.max_concurrent_tasks,
+                mute_resource_notifications: limits.mute_resource_notifications,
+              });
+              if (res?.limits) {
+                setLimits((prev) => ({ ...prev, ...res.limits }));
+              }
+              setSavedSuccess(true);
+              setTimeout(() => setSavedSuccess(false), 3000);
+            } catch (err) {
+              setLimitsError(err instanceof Error ? err.message : 'Failed to save resource boundaries');
+            }
+          }}
           className="px-5 py-2 rounded-xl bg-lavender text-obsidian-400 font-semibold text-xs hover:bg-lavender-light transition-all"
         >
           Save Resource Boundaries

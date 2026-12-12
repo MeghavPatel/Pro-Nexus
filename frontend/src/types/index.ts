@@ -114,6 +114,10 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
   is_task_override?: boolean;
   capabilities?: string[];
@@ -301,6 +305,10 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
   is_task_override?: boolean;
   capabilities?: string[];
@@ -457,6 +465,10 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
   is_task_override?: boolean;
   capabilities?: string[];
@@ -598,6 +610,10 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
   is_task_override?: boolean;
   capabilities?: string[];
@@ -649,11 +665,30 @@ export interface ResourceMetrics {
   timestamp: number;
 }
 
+export interface ResourceRamBounds {
+  min_ram_gb: number;
+  max_ram_gb: number;
+  detected_total_ram_gb: number | null;
+  presets_gb: number[];
+}
+
+export interface ResourceCpuBounds {
+  min_cpu_percent: number;
+  max_cpu_percent: number;
+}
+
 export interface ResourceLimits {
   max_cpu_percent: number;
   min_ram_gb: number;
   max_concurrent_tasks: number;
+  mute_resource_notifications?: boolean;
   active_workers: string[];
+  ram_bounds?: ResourceRamBounds;
+  cpu_bounds?: ResourceCpuBounds;
+  hard_boundaries?: {
+    max_cpu_percent: number;
+    min_ram_gb: number;
+  };
 }
 
 export type CompanionEyeState = 'idle' | 'blink' | 'look_left' | 'look_right' | 'listening' | 'processing' | 'happy';

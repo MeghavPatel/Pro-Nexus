@@ -159,16 +159,33 @@ export const api = {
       safeFetch<ResourceLimits>(
         `${API_BASE}/resources/limits`,
         undefined,
-        { max_cpu_percent: 85, min_ram_gb: 1.5, max_concurrent_tasks: 2, active_workers: [] }
+        {
+          max_cpu_percent: 80,
+          min_ram_gb: 2.0,
+          max_concurrent_tasks: 2,
+          mute_resource_notifications: false,
+          active_workers: []
+        }
       ),
     updateLimits: async (limits: Partial<ResourceLimits>) => {
+      const payload: Record<string, unknown> = {};
+      if (limits.max_cpu_percent !== undefined) payload.max_cpu_percent = limits.max_cpu_percent;
+      if (limits.min_ram_gb !== undefined) payload.min_ram_gb = limits.min_ram_gb;
+      if (limits.max_concurrent_tasks !== undefined) payload.max_concurrent_tasks = limits.max_concurrent_tasks;
+      if (limits.mute_resource_notifications !== undefined) {
+        payload.mute_resource_notifications = limits.mute_resource_notifications;
+      }
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await nexusFetch(`${API_BASE}/resources/limits`, {
         method: 'POST',
         headers,
-        body: JSON.stringify(limits)
+        body: JSON.stringify(payload)
       });
-      return await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(typeof data?.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+      }
+      return data;
     }
   },
 

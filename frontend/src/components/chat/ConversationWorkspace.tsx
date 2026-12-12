@@ -172,6 +172,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   const [isGenerating, setIsGenerating] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
+  const [resourceAlert, setResourceAlert] = useState<{ type: string; text: string } | null>(null);
 
   const abortControllerRef = useRef<AbortController | null>(null);
   const scrollAnchorRef = useRef<HTMLDivElement | null>(null);
@@ -490,6 +491,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     abortControllerRef.current = controller;
 
     let effectiveModel = selectedModel;
+    let effectiveConfirmed = isConfirmed;
     let routeReason: string | undefined;
     try {
       const decision = await api.ai.routeDecision({
@@ -499,10 +501,21 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         active_tab: activeProject ? 'projects' : 'chat',
         has_code_context: !isDirectUserTyped && promptText.includes('[File:'),
       });
-      if (decision?.selected_model && !decision.requires_confirmation) {
+      if (decision?.selected_model && (!decision.requires_confirmation || decision.is_task_override)) {
         effectiveModel = decision.selected_model;
+        if (decision.is_task_override) {
+          effectiveConfirmed = true;
+        }
       }
       routeReason = decision?.reason;
+      if (decision?.fallback_notification && !decision?.notifications_muted) {
+        setResourceAlert({
+          type: decision.fallback_reason_type || 'resource',
+          text: decision.fallback_notification,
+        });
+      } else if (!decision?.fallback_notification) {
+        setResourceAlert(null);
+      }
     } catch (_) {}
 
     onActiveRoutedModelChange?.(effectiveModel);
@@ -590,7 +603,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         },
         effectiveModel,
         controller.signal,
-        isConfirmed
+        effectiveConfirmed
       );
     } catch (err: any) {
       if (err.name === 'AbortError') {
@@ -723,13 +736,36 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
   return (
     <div className="h-full flex flex-col justify-between overflow-hidden relative bg-[#0B0D12]">
-      {/* Subtle switch error or restricted warning banner */}
-      {(activeSpec.warning_message || switchError) && (
+      {/* Subtle switch error, resource alert, or restricted warning banner */}
+      {(activeSpec.warning_message || switchError || resourceAlert) && (
         <div className="px-6 pt-3 max-w-3xl mx-auto w-full space-y-2 shrink-0">
           {activeSpec.warning_message && (
             <div className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px] flex items-center gap-2">
               <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
               <span>{activeSpec.warning_message}</span>
+            </div>
+          )}
+          {resourceAlert && (
+            <div className="px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[11px] flex items-center justify-between gap-2">
+              <span className="flex items-center gap-1.5">
+                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <span>{resourceAlert.text}</span>
+              </span>
+              <div className="flex items-center gap-2 shrink-0">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void api.resources.updateLimits({ mute_resource_notifications: true }).catch(() => {});
+                    setResourceAlert(null);
+                  }}
+                  className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-[10px] text-amber-100"
+                >
+                  Mute Alerts
+                </button>
+                <button type="button" onClick={() => setResourceAlert(null)} className="text-amber-300 hover:text-white">
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
             </div>
           )}
           {switchError && (

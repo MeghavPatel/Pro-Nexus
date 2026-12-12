@@ -197,3 +197,129 @@ class TestSelfKnowledgeAndRouting(unittest.TestCase):
         self.assertEqual(plan["assignments"]["coding"], "qwen2.5-coder:1.5b")
         self.assertEqual(plan["assignments"]["quick_chat"], "qwen2.5:0.5b")
         self.assertNotEqual(plan["assignments"]["reasoning"], "phi4-mini:latest")
+
+    def test_05_settings_first_priority_cpu_ram_fallback_and_mute(self):
+        fake_catalog = {
+            "models": [
+                {"name": "gemma3:1b", "display_name": "Gemma 3:1B", "is_installed": True, "is_chat_allowed": True, "min_ram_gb": 2.0, "size_gb": 0.75},
+                {"name": "qwen2.5-coder:1.5b", "display_name": "Qwen 2.5 Coder 1.5B", "is_installed": True, "is_chat_allowed": True, "min_ram_gb": 2.0, "size_gb": 0.92},
+                {"name": "qwen2.5-coder:7b", "display_name": "Qwen 2.5 Coder 7B", "is_installed": True, "is_chat_allowed": True, "min_ram_gb": 4.0, "size_gb": 4.36},
+            ]
+        }
+
+        with patch("app.api.ai_provider.provider.get_catalog_status", new=AsyncMock(return_value=fake_catalog)), \
+             patch("app.api.ai_provider.resource_mgr.sample_metrics", return_value={"ram_total_gb": 16.0, "ram_available_gb": 6.0, "cpu_percent": 20.0}), \
+             patch("app.api.ai_provider.resource_mgr.check_inference_admission", return_value=(True, None)):
+            # 1) Assign general_chat -> qwen2.5-coder:1.5b, quick_chat -> gemma3:1b
+            self.client.post(
+                "/api/ai/task-assignments",
+                json={
+                    "mode": "manual",
+                    "assignments": {
+                        "general_chat": "qwen2.5-coder:1.5b",
+                        "quick_chat": "gemma3:1b",
+                        "coding": "qwen2.5-coder:7b",
+                    },
+                },
+            )
+
+            # Even short "yo" in Main Chat obeys General Chat first priority (Qwen, NOT Gemma!)
+            chat_short = self.client.post(
+                "/api/ai/route-decision",
+                json={"prompt": "yo", "auto_routing": True, "active_tab": "chat"},
+            ).json()
+            self.assertEqual(chat_short["selected_model"], "qwen2.5-coder:1.5b")
+            self.assertTrue(chat_short["is_task_override"])
+
+            # Companion Mini Blob uses quick_chat -> Gemma 3:1B
+            mini_short = self.client.post(
+                "/api/ai/route-decision",
+                json={"prompt": "yo", "auto_routing": True, "active_tab": "companion"},
+            ).json()
+            self.assertEqual(mini_short["selected_model"], "gemma3:1b")
+
+        # 2) Low RAM on assigned coding 7B -> Auto falls back to 1.5B with RAM notification
+        def _low_ram_admit(min_ram_override_gb=2.0):
+            if float(min_ram_override_gb or 2.0) >= 4.0:
+                return False, "Available RAM too low (2.9 GB < reserve 4.0 GB)."
+            return True, None
+
+        with patch("app.api.ai_provider.provider.get_catalog_status", new=AsyncMock(return_value=fake_catalog)), \
+             patch("app.api.ai_provider.resource_mgr.sample_metrics", return_value={"ram_total_gb": 16.0, "ram_available_gb": 2.9, "cpu_percent": 20.0}), \
+             patch("app.api.ai_provider.resource_mgr.check_inference_admission", side_effect=_low_ram_admit):
+            fb = self.client.post(
+                "/api/ai/route-decision",
+                json={"prompt": "Debug my FastAPI router", "auto_routing": True, "active_tab": "chat"},
+            ).json()
+            self.assertTrue(fb["fallback_triggered"])
+            self.assertEqual(fb["fallback_reason_type"], "ram")
+            self.assertIn("RAM", fb["fallback_notification"])
+            self.assertEqual(fb["selected_model"], "qwen2.5-coder:1.5b")
+            self.assertFalse(fb["notifications_muted"])
+
+        # 3) High CPU rejection reports 'cpu' type & Mute toggle persists cleanly
+        mute_res = self.client.post("/api/resources/limits", json={"mute_resource_notifications": True})
+        self.assertEqual(mute_res.status_code, 200)
+        self.assertTrue(mute_res.json()["limits"]["mute_resource_notifications"])
+
+        with patch("app.api.ai_provider.provider.get_catalog_status", new=AsyncMock(return_value=fake_catalog)), \
+             patch("app.api.ai_provider.resource_mgr.sample_metrics", return_value={"ram_total_gb": 16.0, "ram_available_gb": 6.0, "cpu_percent": 85.0}), \
+             patch("app.api.ai_provider.resource_mgr.check_inference_admission", return_value=(False, "CPU utilization too high (85.0% > limit 80.0%).")):
+            cpu_fb = self.client.post(
+                "/api/ai/route-decision",
+                json={"prompt": "yo", "auto_routing": True, "active_tab": "chat"},
+            ).json()
+            self.assertEqual(cpu_fb["fallback_reason_type"], "cpu")
+            self.assertIn("CPU", cpu_fb["fallback_notification"])
+            self.assertTrue(cpu_fb["notifications_muted"])
+
+        # Reset mute + task mode cleanly inside isolated DB
+        self.client.post("/api/resources/limits", json={"mute_resource_notifications": False})
+        self.client.post("/api/ai/task-assignments", json={"mode": "auto"})
+
+    def test_06_hardware_scaled_ram_bounds_and_limits_validation(self):
+        from app.services.resource_mgr import ResourceManager
+
+        bounds_8 = ResourceManager.compute_configurable_ram_bounds(8.0)
+        self.assertEqual(bounds_8["min_ram_gb"], 2.0)
+        self.assertEqual(bounds_8["max_ram_gb"], 6.0)
+        self.assertEqual(bounds_8["presets_gb"], [2.0, 4.0, 6.0])
+        self.assertTrue(all(p <= 8.0 for p in bounds_8["presets_gb"]))
+
+        bounds_16 = ResourceManager.compute_configurable_ram_bounds(15.7)
+        self.assertEqual(bounds_16["max_ram_gb"], 12.0)
+        self.assertEqual(bounds_16["presets_gb"], [2.0, 4.0, 6.0, 8.0, 12.0])
+        self.assertTrue(all(p <= 15.7 for p in bounds_16["presets_gb"]))
+
+        bounds_32 = ResourceManager.compute_configurable_ram_bounds(32.0)
+        self.assertEqual(bounds_32["max_ram_gb"], 24.0)
+        self.assertEqual(bounds_32["presets_gb"], [2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0])
+
+        bounds_64 = ResourceManager.compute_configurable_ram_bounds(64.0)
+        self.assertEqual(bounds_64["max_ram_gb"], 48.0)
+        self.assertEqual(bounds_64["presets_gb"], [2.0, 4.0, 6.0, 8.0, 12.0, 16.0, 24.0, 32.0, 48.0])
+        self.assertTrue(all(p <= 64.0 for p in bounds_64["presets_gb"]))
+
+        # Verify /api/resources/limits exposes ram_bounds and enforces host hardware ceiling
+        with patch("app.api.resources.mgr._get_ram_info", return_value={"total_gb": 64.0, "avail_gb": 48.0, "used_gb": 16.0, "load_percent": 25.0}):
+            limits_res = self.client.get("/api/resources/limits")
+            self.assertEqual(limits_res.status_code, 200)
+            body = limits_res.json()
+            self.assertEqual(body["ram_bounds"]["detected_total_ram_gb"], 64.0)
+            self.assertEqual(body["ram_bounds"]["max_ram_gb"], 48.0)
+            self.assertIn(32.0, body["ram_bounds"]["presets_gb"])
+
+            save_32 = self.client.post("/api/resources/limits", json={"min_ram_gb": 32.0})
+            self.assertEqual(save_32.status_code, 200)
+            self.assertEqual(save_32.json()["limits"]["min_ram_gb"], 32.0)
+
+        # On a 16 GB machine, requesting 24 GB (> 12.0 GB cap) is rejected while hard floor < 2.0 GB stays rejected
+        with patch("app.api.resources.mgr._get_ram_info", return_value={"total_gb": 15.7, "avail_gb": 8.0, "used_gb": 7.7, "load_percent": 49.0}):
+            reject_high = self.client.post("/api/resources/limits", json={"min_ram_gb": 24.0})
+            self.assertEqual(reject_high.status_code, 400)
+            reject_low = self.client.post("/api/resources/limits", json={"min_ram_gb": 1.0})
+            self.assertEqual(reject_low.status_code, 400)
+
+        # Reset isolated limit cleanly back to 2.0 GB
+        reset_res = self.client.post("/api/resources/limits", json={"min_ram_gb": 2.0})
+        self.assertEqual(reset_res.status_code, 200)

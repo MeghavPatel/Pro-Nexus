@@ -161,6 +161,24 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
     const controller = new AbortController();
     abortRef.current = controller;
 
+    let miniModel = 'gemma3:1b';
+    let miniConfirmed = false;
+    try {
+      const decision = await api.ai.routeDecision({
+        prompt,
+        current_model: 'gemma3:1b',
+        auto_routing: true,
+        active_tab: 'companion',
+      });
+      if (decision?.selected_model && (!decision.requires_confirmation || decision.is_task_override)) {
+        miniModel = decision.selected_model;
+        if (decision.is_task_override) miniConfirmed = true;
+      }
+      if (decision?.fallback_notification && !decision?.notifications_muted) {
+        setQuickReply(`[${decision.fallback_notification}]\n\n`);
+      }
+    } catch (_) {}
+
     try {
       await api.ai.streamChat(
         [{ role: 'user', content: prompt }],
@@ -171,9 +189,9 @@ export const DynamicIsland: React.FC<DynamicIslandProps> = ({
             setQuickReply(chunk.error);
           }
         },
-        undefined,
+        miniModel,
         controller.signal,
-        false
+        miniConfirmed
       );
     } catch (err: any) {
       if (err?.name !== 'AbortError') {
