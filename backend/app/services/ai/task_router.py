@@ -85,14 +85,9 @@ def recommend_model_route(
     chosen_disp = (_spec_for(chosen) or MODEL_REGISTRY[DEFAULT_CHAT_MODEL]).display_name
     route_category = "manual"
     reason = f"Manual model selection ({chosen_disp})."
+    is_task_override = False
 
     if auto_routing:
-        task_slot = (
-            "coding" if is_code else
-            "reasoning" if is_reasoning else
-            "quick_chat" if (len(text) <= 45 and not is_code) else
-            "general_chat"
-        )
         try:
             task_cfg = load_task_assignments()
             saved_bmarks = load_saved_benchmarks()
@@ -100,16 +95,27 @@ def recommend_model_route(
             task_cfg = {"mode": "auto", "assignments": {}}
             saved_bmarks = {}
 
+        is_manual_tasks = task_cfg.get("mode") == "manual"
+        if is_code:
+            task_slot = "coding"
+        elif is_reasoning:
+            task_slot = "reasoning"
+        elif active_tab == "companion" or (not is_manual_tasks and len(text) <= 45):
+            task_slot = "quick_chat"
+        else:
+            task_slot = "general_chat"
+
         manual_override = (
             task_cfg.get("assignments", {}).get(task_slot)
-            if task_cfg.get("mode") == "manual"
+            if is_manual_tasks
             else None
         )
         if manual_override and _is_usable(manual_override):
             chosen = manual_override
             m_spec = _spec_for(chosen)
             route_category = f"task_{task_slot}"
-            reason = f"Assigned for {task_slot.replace('_', ' ')} -> {m_spec.display_name if m_spec else chosen}."
+            is_task_override = True
+            reason = f"Settings Task Priority ({task_slot.replace('_', ' ')}) -> {m_spec.display_name if m_spec else chosen}."
         else:
             auto_plan = compute_auto_task_assignments(catalog_models, benchmarks_map=saved_bmarks, resource_mgr=rm)
             candidate = auto_plan["assignments"].get(task_slot)
@@ -130,15 +136,56 @@ def recommend_model_route(
                 reason = "General local assistant -> Gemma 3:1B (default low-latency)."
 
     admitted, admission_note = _admit_for(chosen)
-    if not admitted and chosen != DEFAULT_CHAT_MODEL and _is_usable(DEFAULT_CHAT_MODEL):
-        adm_default, note_default = _admit_for(DEFAULT_CHAT_MODEL)
-        if adm_default:
-            chosen = DEFAULT_CHAT_MODEL
-            admitted = True
-            admission_note = None
-            reason = f"Hardware admission rejected heavier tier; stepped down cleanly to Gemma 3:1B ({note_default or 'RAM safe'})."
+    fallback_triggered = False
+    fallback_reason_type: Optional[str] = None
+    fallback_notification: Optional[str] = None
+
+    if not admitted:
+        note_low = (admission_note or "").lower()
+        if "cpu" in note_low and "ram" in note_low:
+            fallback_reason_type = "both"
+        elif "cpu" in note_low:
+            fallback_reason_type = "cpu"
+        elif "ram" in note_low or "memory" in note_low:
+            fallback_reason_type = "ram"
+        else:
+            fallback_reason_type = "resource"
+
+        orig_spec = _spec_for(chosen) or MODEL_REGISTRY[DEFAULT_CHAT_MODEL]
+        fallback_candidates: List[str] = []
+        if is_code and chosen != "qwen2.5-coder:1.5b":
+            fallback_candidates.append("qwen2.5-coder:1.5b")
+        for c in (DEFAULT_CHAT_MODEL, "qwen2.5:0.5b"):
+            if c != chosen and c not in fallback_candidates:
+                fallback_candidates.append(c)
+
+        for fb_tag in fallback_candidates:
+            if not _is_usable(fb_tag):
+                continue
+            adm_fb, _ = _admit_for(fb_tag)
+            if adm_fb:
+                fb_spec = _spec_for(fb_tag) or MODEL_REGISTRY[DEFAULT_CHAT_MODEL]
+                chosen = fb_tag
+                admitted = True
+                fallback_triggered = True
+                prefix = (
+                    "Not enough free RAM" if fallback_reason_type == "ram" else
+                    "CPU utilization too high" if fallback_reason_type == "cpu" else
+                    "System resources constrained"
+                )
+                fallback_notification = (
+                    f"{prefix} for {orig_spec.display_name} ({admission_note or 'limit exceeded'}) "
+                    f"— Auto switched to {fb_spec.display_name}."
+                )
+                admission_note = None
+                reason = fallback_notification
+                break
+
+        if not admitted and admission_note:
+            fallback_notification = admission_note
 
     spec = _spec_for(chosen) or MODEL_REGISTRY[DEFAULT_CHAT_MODEL]
+    muted_flag = bool(getattr(rm, "mute_resource_notifications", False)) is True
     return {
         "selected_model": spec.tag,
         "display_name": spec.display_name,
@@ -146,7 +193,12 @@ def recommend_model_route(
         "reason": reason,
         "admitted": admitted,
         "admission_note": admission_note,
+        "fallback_triggered": fallback_triggered,
+        "fallback_reason_type": fallback_reason_type,
+        "fallback_notification": fallback_notification,
+        "notifications_muted": muted_flag,
         "requires_confirmation": spec.requires_confirmation,
+        "is_task_override": is_task_override,
         "capabilities": list(spec.capabilities),
         "hardware_tier": tier_info["hardware_tier"],
         "permissions_used": ["loopback_inference_only", f"min_ram_{spec.min_ram_gb:.1f}gb"],

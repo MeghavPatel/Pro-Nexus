@@ -6,14 +6,18 @@ import {
   FolderOpen,
   Lock,
   Minus,
+  Moon,
   PanelRight,
   PictureInPicture2,
   Plus,
   RefreshCw,
+  Sun,
   X,
   Zap
 } from 'lucide-react';
-import { AIModelCatalogItem, AIProviderStatus } from '../../types';
+import { AIModelCatalogItem, AIProviderStatus, NavigationTab, ResourceMetrics } from '../../types';
+import { NexusLogo } from '../common/NexusLogo';
+import { NexusThemeMode } from '../../hooks/useThemeMode';
 
 interface HeaderProps {
   onMinimize: () => void;
@@ -24,13 +28,25 @@ interface HeaderProps {
   providerStatus: AIProviderStatus | null;
   catalog: AIModelCatalogItem[];
   selectedModel: string;
+  activeRoutedModel?: string | null;
   autoRouting: boolean;
   onToggleAutoRouting: () => void;
   isBusy: boolean;
   confirmedRestrictedModels: Record<string, boolean>;
   onSelectModel: (model: AIModelCatalogItem) => void;
   onRefreshModels?: () => void;
+  activeTab?: NavigationTab;
+  onSelectTab?: (tab: NavigationTab) => void;
+  metrics?: ResourceMetrics;
+  theme?: NexusThemeMode;
+  onToggleTheme?: () => void;
 }
+
+const NAV_ITEMS: { id: NavigationTab; label: string }[] = [
+  { id: 'chat', label: 'Chat' },
+  { id: 'projects', label: 'Projects' },
+  { id: 'settings', label: 'Settings' },
+];
 
 export const Header: React.FC<HeaderProps> = ({
   onMinimize,
@@ -41,12 +57,18 @@ export const Header: React.FC<HeaderProps> = ({
   providerStatus,
   catalog,
   selectedModel,
+  activeRoutedModel = null,
   autoRouting,
   onToggleAutoRouting,
   isBusy,
   confirmedRestrictedModels,
   onSelectModel,
   onRefreshModels,
+  activeTab = 'chat',
+  onSelectTab,
+  metrics,
+  theme = 'light',
+  onToggleTheme,
 }) => {
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
@@ -62,11 +84,13 @@ export const Header: React.FC<HeaderProps> = ({
     return () => document.removeEventListener('mousedown', handleOutside);
   }, []);
 
+  const effectiveHeaderTag = autoRouting && activeRoutedModel ? activeRoutedModel : selectedModel;
   const activeSpec =
+    catalog.find((m) => m.name === effectiveHeaderTag) ||
     catalog.find((m) => m.name === selectedModel) ||
     catalog.find((m) => m.is_chat_allowed) || {
-      name: selectedModel,
-      display_name: 'Gemma 3:1B',
+      name: effectiveHeaderTag,
+      display_name: effectiveHeaderTag || 'Gemma 3:1B',
       role_label: 'General Assistant',
       is_chat_allowed: true,
       requires_confirmation: false,
@@ -83,50 +107,81 @@ export const Header: React.FC<HeaderProps> = ({
 
   const statusDotClass =
     providerStatus?.active_provider_id === 'mock' || providerStatus?.is_mock_fallback
-      ? 'bg-amber-400'
-      : 'bg-emerald-400';
+      ? 'bg-spatial-amber'
+      : 'bg-spatial-green';
 
   const chatSelectableModels = catalog.filter((m) => m.is_chat_allowed);
+  const healthLabel =
+    metrics?.status === 'critical' ? 'Critical' : metrics?.status === 'constrained' ? 'Busy' : 'Normal';
+  const healthColor =
+    metrics?.status === 'critical'
+      ? 'text-spatial-red'
+      : metrics?.status === 'constrained'
+      ? 'text-spatial-amber'
+      : 'text-spatial-green';
 
   return (
     <>
-      <header className="h-[52px] border-b border-white/[0.07] bg-[#0B0D12] flex items-center justify-between px-4 select-none shrink-0 z-30">
-        {/* Left: Active Model & Runtime Pill + Auto Routing Toggle */}
+      <header className="max-w-7xl w-full mx-auto flex flex-wrap items-center justify-between gap-3 relative z-30 select-none shrink-0">
+        {/* Left Detached Spatial Pill: Logo + Brand + Model Switcher + Auto */}
         <div className="flex items-center gap-2">
           <div className="relative" ref={menuRef}>
-            <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => {
-                if (isBusy) return;
-                const next = !dropdownOpen;
-                setDropdownOpen(next);
-                if (next) {
-                  onRefreshModels?.();
-                }
-              }}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/[0.08] bg-[#131722] hover:bg-[#191E2C] text-[12.5px] text-slate-200 transition-colors ${
-                isBusy ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
-              }`}
-              title={isBusy ? 'Model locked during active response' : 'Switch local AI model'}
-            >
-              <span className={`w-2 h-2 rounded-full ${statusDotClass}`} />
-              <span className="font-medium">{activeSpec.display_name}</span>
-              <span className="text-slate-500">·</span>
-              <span className="text-slate-400">{providerLabel}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-500 ml-0.5" />
-            </button>
+            <div className="vision-pill rounded-full px-3.5 py-1.5 flex items-center gap-2.5">
+              <div className="flex items-center gap-2">
+                <NexusLogo size={20} />
+                <span className="font-semibold text-sm tracking-tight text-spatial-ink">NEXUS</span>
+              </div>
+              <span className="w-px h-4 bg-current opacity-15" />
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => {
+                  if (isBusy) return;
+                  const next = !dropdownOpen;
+                  setDropdownOpen(next);
+                  if (next) {
+                    onRefreshModels?.();
+                  }
+                }}
+                className={`inline-flex items-center gap-1.5 text-xs font-mono text-spatial-ink hover:opacity-80 transition-opacity ${
+                  isBusy ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
+                }`}
+                title={isBusy ? 'Model locked during active response' : 'Switch local AI model'}
+              >
+                <span className={`w-2 h-2 rounded-full ${statusDotClass}`} />
+                <span className="max-w-[140px] truncate">
+                  {autoRouting && activeRoutedModel && activeRoutedModel !== selectedModel
+                    ? `Auto → ${activeSpec.display_name}`
+                    : activeSpec.display_name}
+                </span>
+                <ChevronDown className="w-3.5 h-3.5 text-spatial-muted" />
+              </button>
+              <button
+                type="button"
+                onClick={onToggleAutoRouting}
+                className={`inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[11px] font-sans font-medium transition-colors ${
+                  autoRouting
+                    ? 'bg-spatial-ink text-spatial-inv'
+                    : 'vision-field text-spatial-muted hover:text-spatial-ink'
+                }`}
+                title="Auto-route between Fast Chat, Coding, and Reasoning within RAM/CPU limits"
+              >
+                <Zap className="w-3 h-3" />
+                <span>{autoRouting ? 'Auto' : 'Manual'}</span>
+              </button>
+            </div>
 
+            {/* Frosted Spatial Model Dropdown */}
             {dropdownOpen && !isBusy && (
-              <div className="absolute left-0 mt-2 w-80 rounded-xl bg-[#131722] border border-white/[0.1] shadow-2xl p-1.5 z-50 space-y-1 max-h-96 overflow-y-auto">
-                <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-slate-500 font-semibold flex items-center justify-between">
+              <div className="absolute left-0 top-full mt-2 w-80 p-2 rounded-2xl vision-pill flex flex-col gap-1 z-50 max-h-96 overflow-y-auto">
+                <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-spatial-muted font-semibold flex items-center justify-between">
                   <span>Local Models (Single-Residence)</span>
-                  <span className="text-[9.5px] text-slate-500">{providerLabel}</span>
+                  <span>{providerLabel}</span>
                 </div>
                 {(providerStatus?.active_provider_id === 'mock' || providerStatus?.is_mock_fallback) && (
-                  <div className="mx-1.5 mb-1 px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[10.5px] text-amber-200 leading-snug">
-                    No live Ollama runtime detected. Drop <code className="font-mono">.gguf</code> models into{' '}
-                    <code className="font-mono">backend/models</code> or install via Ollama, then click Refresh.
+                  <div className="mx-1.5 mb-1 px-2.5 py-1.5 rounded-xl bg-amber-500/15 border border-amber-500/30 text-[10.5px] text-spatial-amber leading-snug">
+                    No live Ollama runtime detected. Add <code className="font-mono">.gguf</code> into{' '}
+                    <code className="font-mono">backend/models</code> and click Refresh.
                   </div>
                 )}
                 {chatSelectableModels.map((m) => {
@@ -135,11 +190,11 @@ export const Header: React.FC<HeaderProps> = ({
                   const isMock = providerStatus?.active_provider_id === 'mock' || providerStatus?.is_mock_fallback;
                   const canSwitch = isMock || m.is_installed;
                   const badgeText = !canSwitch
-                    ? 'Not downloaded'
+                    ? 'Not installed'
                     : m.name.startsWith('gguf:')
-                    ? `Custom GGUF${m.size_gb ? ` · ${m.size_gb}GB` : ''}`
+                    ? `GGUF${m.size_gb ? ` · ${m.size_gb}GB` : ''}`
                     : m.is_installed && !isMock
-                    ? `Installed${m.size_gb ? ` · ${m.size_gb}GB` : ''}`
+                    ? `${m.size_gb ? `${m.size_gb} GB` : 'Installed'}`
                     : null;
                   return (
                     <button
@@ -151,56 +206,42 @@ export const Header: React.FC<HeaderProps> = ({
                         setDropdownOpen(false);
                         onSelectModel(m);
                       }}
-                      title={
-                        canSwitch
-                          ? `Switch to ${m.display_name}`
-                          : `Not downloaded locally — pull in Ollama (${m.name}) or place .gguf inside backend/models/`
-                      }
-                      className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 transition-colors ${
+                      className={`w-full text-left px-3 py-2 rounded-xl flex items-center justify-between gap-2 transition-colors ${
                         !canSwitch
-                          ? 'opacity-45 cursor-not-allowed text-slate-500'
+                          ? 'opacity-45 cursor-not-allowed text-spatial-muted'
                           : isActive
-                          ? 'bg-white/[0.09] text-white'
-                          : 'text-slate-300 hover:bg-white/[0.05]'
+                          ? 'bg-[var(--spatial-soft-hover)] text-spatial-ink font-medium'
+                          : 'text-spatial-ink hover:bg-[var(--spatial-soft)]'
                       }`}
                     >
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center gap-1.5">
-                          <span className="text-[12.5px] font-medium truncate">{m.display_name}</span>
-                          {needsConfirm && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
-                          {badgeText && (
-                            <span
-                              className={`text-[9.5px] px-1.5 py-0.5 rounded shrink-0 ${
-                                !canSwitch
-                                  ? 'bg-white/[0.05] text-slate-400'
-                                  : m.name.startsWith('gguf:')
-                                  ? 'bg-cyan-500/15 text-cyan-300'
-                                  : 'bg-emerald-500/15 text-emerald-300'
-                              }`}
-                            >
-                              {badgeText}
-                            </span>
-                          )}
+                          <span className="text-xs font-mono truncate">{m.display_name}</span>
+                          {needsConfirm && <Lock className="w-3 h-3 text-spatial-amber shrink-0" />}
                         </div>
-                        <p className="text-[11px] text-slate-500 truncate">{m.role_label}</p>
+                        <p className="text-[11px] text-spatial-muted truncate">{m.role_label}</p>
                       </div>
-                      {isActive && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
+                      <div className="flex items-center gap-1.5 shrink-0 text-[11px]">
+                        {badgeText && (
+                          <span className={isActive ? 'text-spatial-teal font-medium' : 'text-spatial-muted font-mono'}>
+                            {isActive ? 'Active' : badgeText}
+                          </span>
+                        )}
+                        {isActive && <CheckCircle2 className="w-3.5 h-3.5 text-spatial-green" />}
+                      </div>
                     </button>
                   );
                 })}
 
-                <div className="pt-1.5 mt-1 border-t border-white/[0.07] flex items-center gap-1.5 px-1">
+                <div className="pt-1.5 mt-1 border-t border-[var(--spatial-border)] flex items-center gap-1.5 px-1">
                   {window.nexusAPI?.system?.importGgufModel && (
                     <button
                       type="button"
                       onClick={async () => {
                         const res = await window.nexusAPI?.system?.importGgufModel?.();
-                        if (res && !res.error) {
-                          onRefreshModels?.();
-                        }
+                        if (res && !res.error) onRefreshModels?.();
                       }}
-                      className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-[11px] font-medium text-cyan-200 transition-colors"
-                      title="Pick a downloaded .gguf model file to add into NEXUS"
+                      className="flex-1 flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl bg-spatial-ink text-spatial-inv text-[11px] font-medium hover:opacity-90"
                     >
                       <Plus className="w-3 h-3" />
                       <span>Add .gguf</span>
@@ -209,111 +250,135 @@ export const Header: React.FC<HeaderProps> = ({
                   {window.nexusAPI?.system?.openModelsFolder && (
                     <button
                       type="button"
-                      onClick={() => {
-                        void window.nexusAPI?.system?.openModelsFolder?.();
-                      }}
-                      className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] text-[11px] text-slate-200 transition-colors"
-                      title="Open backend/models folder to copy/paste .gguf files"
+                      onClick={() => void window.nexusAPI?.system?.openModelsFolder?.()}
+                      className="flex items-center justify-center gap-1 px-2.5 py-1.5 rounded-xl vision-field text-[11px] hover:opacity-80"
                     >
-                      <FolderOpen className="w-3 h-3 text-cyan-300" />
+                      <FolderOpen className="w-3 h-3 text-spatial-teal" />
                       <span>Folder</span>
                     </button>
                   )}
                   {onRefreshModels && (
                     <button
                       type="button"
-                      onClick={() => {
-                        void onRefreshModels();
-                      }}
-                      className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] text-[11px] text-slate-200 transition-colors"
+                      onClick={() => void onRefreshModels()}
+                      className="flex items-center justify-center p-1.5 rounded-xl vision-field hover:opacity-80"
                       title="Re-scan Ollama and backend/models/*.gguf"
                     >
-                      <RefreshCw className="w-3 h-3" />
+                      <RefreshCw className="w-3.5 h-3.5 text-spatial-ink" />
                     </button>
                   )}
                 </div>
               </div>
             )}
           </div>
-
-          <button
-            type="button"
-            onClick={onToggleAutoRouting}
-            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] font-medium transition-colors ${
-              autoRouting
-                ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
-                : 'border-white/[0.08] bg-[#131722] text-slate-400 hover:text-slate-200'
-            }`}
-            title="Auto-route between Fast Chat, Coding (Qwen Coder), and Balanced models while respecting RAM/CPU limits"
-          >
-            <Zap className="w-3 h-3" />
-            <span>{autoRouting ? 'Auto' : 'Manual'}</span>
-          </button>
         </div>
 
-        {/* Right: Mini Mode + Context Drawer + Window Controls */}
-        <div className="flex items-center gap-1.5">
+        {/* Center Floating Segmented Navigation Capsule */}
+        <nav
+          aria-label="Workspace views"
+          className="vision-pill rounded-full p-1 flex items-center gap-0.5 text-xs font-medium"
+        >
+          {NAV_ITEMS.map((item) => {
+            const isActive =
+              activeTab === item.id || (item.id === 'projects' && activeTab === 'discovery');
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => onSelectTab?.(item.id)}
+                className={`px-3.5 py-1.5 rounded-full transition-all ${
+                  isActive
+                    ? 'bg-spatial-ink text-spatial-inv font-semibold shadow-sm'
+                    : 'text-spatial-muted hover:text-spatial-ink'
+                }`}
+              >
+                {item.label}
+              </button>
+            );
+          })}
+        </nav>
+
+        {/* Right Floating Hardware Status + Companion + Window Pill */}
+        <div className="vision-pill rounded-full px-3.5 py-1.5 flex items-center gap-2.5 text-xs font-mono tabular-nums">
+          {metrics && (
+            <>
+              <span className={`${healthColor} font-sans font-semibold`}>{healthLabel}</span>
+              <span className="text-spatial-muted hidden sm:inline">CPU {metrics.cpu_percent}%</span>
+              <span className="text-spatial-ink hidden md:inline">{metrics.ram_available_gb} GB free</span>
+              <span className="w-px h-4 bg-current opacity-15 hidden sm:inline" />
+            </>
+          )}
+
+          {onToggleTheme && (
+            <button
+              type="button"
+              onClick={onToggleTheme}
+              className="p-1 rounded-full text-spatial-muted hover:text-spatial-ink hover:bg-[var(--spatial-soft)] transition-colors"
+              title={theme === 'dark' ? 'Switch to Light Spatial Glass' : 'Switch to Dark Spatial Glass'}
+            >
+              {theme === 'dark' ? <Sun className="w-3.5 h-3.5" /> : <Moon className="w-3.5 h-3.5" />}
+            </button>
+          )}
+
           <button
             type="button"
             onClick={onEnterMiniMode}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#131722] hover:bg-[#191E2C] text-[12px] font-medium text-slate-200 transition-colors"
-            title="Switch to floating Mini Dynamic Island (Alt+Space)"
+            className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[var(--spatial-soft)] hover:bg-[var(--spatial-soft-hover)] font-sans text-[11.5px] font-medium text-spatial-ink transition-colors"
+            title="Switch to floating Mini Blob (Alt+Space)"
           >
-            <PictureInPicture2 className="w-3.5 h-3.5 text-slate-400" />
-            <span>Mini Mode</span>
+            <PictureInPicture2 className="w-3.5 h-3.5 text-spatial-teal" />
+            <span className="hidden lg:inline">Mini</span>
           </button>
 
           <button
             type="button"
             onClick={onToggleInfoPanel}
-            className={`p-1.5 rounded-lg border transition-colors ${
+            className={`p-1 rounded-full transition-colors ${
               isInfoPanelOpen
-                ? 'border-white/20 bg-white/[0.09] text-white'
-                : 'border-white/[0.08] bg-[#131722] text-slate-400 hover:text-slate-200 hover:bg-[#191E2C]'
+                ? 'bg-spatial-ink text-spatial-inv'
+                : 'text-spatial-muted hover:text-spatial-ink hover:bg-[var(--spatial-soft)]'
             }`}
             title={isInfoPanelOpen ? 'Hide workspace context' : 'Show workspace context'}
           >
-            <PanelRight className="w-4 h-4" />
+            <PanelRight className="w-3.5 h-3.5" />
           </button>
-
-          <div className="w-px h-4 bg-white/[0.08] mx-1" />
 
           <button
             type="button"
             onClick={onMinimize}
-            className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-white/[0.06] rounded-lg transition-colors"
+            className="p-1 text-spatial-muted hover:text-spatial-ink rounded-full hover:bg-[var(--spatial-soft)] transition-colors"
             title="Minimize window"
           >
-            <Minus className="w-4 h-4" />
+            <Minus className="w-3.5 h-3.5" />
           </button>
 
           <button
             type="button"
             onClick={() => setShowExitConfirm(true)}
-            className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
+            className="p-1 text-spatial-muted hover:text-spatial-red rounded-full hover:bg-[var(--spatial-soft)] transition-colors"
             title="Exit NEXUS cleanly"
           >
-            <X className="w-4 h-4" />
+            <X className="w-3.5 h-3.5" />
           </button>
         </div>
       </header>
 
-      {/* Explicit Clean Exit Confirmation Modal */}
+      {/* Clean Exit Confirmation Modal */}
       {showExitConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#131722] border border-white/[0.1] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
-            <div className="flex items-center gap-3 text-amber-400">
+        <div className="fixed inset-0 z-50 bg-black/50 backdrop-blur-md flex items-center justify-center p-4">
+          <div className="vision-pill rounded-3xl max-w-md w-full p-6 space-y-4">
+            <div className="flex items-center gap-3 text-spatial-amber">
               <AlertTriangle className="w-5 h-5" />
-              <h2 className="text-sm font-semibold text-slate-100">Fully Exit NEXUS?</h2>
+              <h2 className="text-sm font-semibold text-spatial-ink">Fully Exit NEXUS?</h2>
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              This will cleanly shut down the local AI server, close SQLite connections, and dismiss the background companion.
+            <p className="text-xs text-spatial-muted leading-relaxed">
+              This will cleanly shut down the local AI server, close SQLite connections, and dismiss the background Mini Blob.
             </p>
             <div className="flex items-center justify-end gap-2.5 pt-1">
               <button
                 type="button"
                 onClick={() => setShowExitConfirm(false)}
-                className="px-3.5 py-2 rounded-lg text-xs font-medium text-slate-300 hover:bg-white/[0.06] transition-colors"
+                className="px-4 py-1.5 rounded-full text-xs font-medium vision-field hover:opacity-80"
               >
                 Cancel
               </button>
@@ -323,9 +388,9 @@ export const Header: React.FC<HeaderProps> = ({
                   setShowExitConfirm(false);
                   onExit();
                 }}
-                className="px-3.5 py-2 rounded-lg text-xs font-medium bg-red-500/20 text-red-300 hover:bg-red-500/30 border border-red-500/30 transition-colors"
+                className="px-4 py-1.5 rounded-full text-xs font-semibold bg-spatial-red-fill text-white hover:opacity-90"
               >
-                Terminate & Exit
+                Terminate &amp; Exit
               </button>
             </div>
           </div>

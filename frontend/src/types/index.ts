@@ -52,6 +52,48 @@ export interface Project {
   updated_at?: string;
 }
 
+export interface ProjectAdvisorQuestion {
+  id: string;
+  question: string;
+  why_it_matters: string;
+  suggested_answers: string[];
+}
+
+export interface ProjectAdvisorOption {
+  id: string;
+  name: string;
+  tagline: string;
+  stack: string[];
+  best_for: string;
+  effort: 'Low' | 'Medium' | 'High' | string;
+  cost: string;
+  pros: string[];
+  cons: string[];
+}
+
+export interface ProjectAdvisorResponse {
+  mode: string;
+  model_used: string;
+  idea: string;
+  answers: Record<string, string>;
+  project_summary: string;
+  clarifying_questions: ProjectAdvisorQuestion[];
+  options: ProjectAdvisorOption[];
+  recommendation: {
+    winner_option_id: string;
+    winner_name: string;
+    verdict: string;
+    why_better: string;
+    when_to_pick_alternatives: string;
+  };
+  step_by_step_plan: Array<{
+    step: number;
+    title: string;
+    details: string;
+  }>;
+  follow_up_answer?: string | null;
+}
+
 export interface Level2PlanStep {
   action: 'open_app' | 'open_folder' | 'open_url';
   target: string;
@@ -99,6 +141,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -106,7 +156,12 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -277,6 +332,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -284,7 +347,12 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -424,6 +492,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -431,7 +507,12 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -556,6 +637,14 @@ export interface FreeToolsCatalogResponse {
   key_slots: FreeApiKeySlotStatus[];
 }
 
+export interface SelfQueryResponse {
+  handled: boolean;
+  intent: string;
+  stage?: string;
+  reply?: string;
+  data?: Record<string, any>;
+}
+
 export interface AIRouteDecision {
   selected_model: string;
   display_name: string;
@@ -563,7 +652,12 @@ export interface AIRouteDecision {
   reason: string;
   admitted: boolean;
   admission_note?: string | null;
+  fallback_triggered?: boolean;
+  fallback_reason_type?: 'cpu' | 'ram' | 'both' | 'resource' | null;
+  fallback_notification?: string | null;
+  notifications_muted?: boolean;
   requires_confirmation: boolean;
+  is_task_override?: boolean;
   capabilities?: string[];
   hardware_tier?: string;
   permissions_used: string[];
@@ -598,6 +692,42 @@ export interface Level2RouteResponse {
   logs?: Level2ActionLog[];
 }
 
+export interface FileUndoBatch {
+  batch_id: string;
+  batch_label: string;
+  folder_key: string;
+  total_files: number;
+  active_files: number;
+  undone_files: number;
+  created_at: string;
+  expires_at: string;
+  can_undo: boolean;
+}
+
+export interface DesktopWindowInfo {
+  hwnd: number;
+  pid: number;
+  title: string;
+  executable_path: string;
+  exe_name: string;
+}
+
+export interface DesktopControlInfo {
+  name: string;
+  control_type: string;
+  automation_id: string;
+  is_enabled: boolean;
+  is_password: boolean;
+}
+
+export interface DesktopInspectResponse {
+  window: DesktopWindowInfo;
+  input_source: 'ui_tree';
+  untrusted_data: boolean;
+  controls_count: number;
+  controls: DesktopControlInfo[];
+}
+
 export interface ResourceMetrics {
   cpu_percent: number;
   ram_used_gb: number;
@@ -613,14 +743,89 @@ export interface ResourceMetrics {
   timestamp: number;
 }
 
+export interface ResourceRamBounds {
+  min_ram_gb: number;
+  max_ram_gb: number;
+  detected_total_ram_gb: number | null;
+  presets_gb: number[];
+}
+
+export interface ResourceCpuBounds {
+  min_cpu_percent: number;
+  max_cpu_percent: number;
+}
+
 export interface ResourceLimits {
   max_cpu_percent: number;
   min_ram_gb: number;
   max_concurrent_tasks: number;
+  mute_resource_notifications?: boolean;
   active_workers: string[];
+  ram_bounds?: ResourceRamBounds;
+  cpu_bounds?: ResourceCpuBounds;
+  hard_boundaries?: {
+    max_cpu_percent: number;
+    min_ram_gb: number;
+  };
 }
 
-export type CompanionEyeState = 'idle' | 'blink' | 'look_left' | 'look_right' | 'listening' | 'processing' | 'happy';
+export type CompanionEyeState = 'idle' | 'blink' | 'look_left' | 'look_right' | 'listening' | 'processing' | 'speaking' | 'happy';
+
+export interface VoiceSettings {
+  tts_enabled: boolean;
+  speak_main_chat: boolean;
+  stt_model: 'tiny' | 'base' | 'base.en' | 'small';
+  tts_rate: number;
+  preferred_tts: 'auto' | 'kokoro' | 'piper' | 'sapi5';
+}
+
+export interface VoiceStatus {
+  mode: 'push_to_talk_only';
+  passive_listening: boolean;
+  is_speaking: boolean;
+  is_transcribing: boolean;
+  last_stt_ms: number | null;
+  last_tts_ms: number | null;
+  last_stt_engine: string | null;
+  last_tts_engine: string | null;
+  limits: {
+    max_audio_bytes: number;
+    max_text_chars: number;
+  };
+  engines: {
+    stt: {
+      ready: boolean;
+      active_engine: string | null;
+      installed_engines: string[];
+      sounddevice_ready?: boolean;
+      install_hint?: string | null;
+    };
+    tts: {
+      ready: boolean;
+      active_engine: string | null;
+      installed_engines: string[];
+      install_hint?: string | null;
+    };
+  };
+  settings: VoiceSettings;
+}
+
+export interface VoiceTranscribeResponse {
+  text: string;
+  language: string;
+  engine: string;
+  model: string;
+  stt_ms: number;
+  input_source: string;
+}
+
+export interface VoiceSpeakResponse {
+  started: boolean;
+  engine: string | null;
+  truncated: boolean;
+  chars?: number;
+  reason?: string;
+}
 
 export interface AIModelCatalogItem {
   name: string;

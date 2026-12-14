@@ -244,19 +244,35 @@ def validate_chat_model(
     return spec
 
 
+def build_identity_prompt(spec: ModelSpec) -> str:
+    """Build the universal local-first NEXUS identity block combined with any role prompt."""
+    identity = (
+        f"You are NEXUS, a local-first assistant running on the user's PC. "
+        f"Current model: {spec.tag}. "
+        "You do not have live system data unless it is given to you in this prompt. "
+        "Never claim to be a cloud service or Alibaba Cloud."
+    )
+    if spec.system_prompt:
+        return f"{identity}\n\n{spec.system_prompt}"
+    return identity
+
+
 def inject_system_prompt(
     messages: List[Dict[str, str]],
     spec: ModelSpec
 ) -> List[Dict[str, str]]:
     """
-    Return a fresh message list with the model's role system prompt prepended.
+    Return a fresh message list with NEXUS identity + role system prompt prepended once.
     Does not mutate or duplicate existing stored conversation history.
     """
     copied = [dict(m) for m in messages]
-    if not spec.system_prompt:
+    sys_content = build_identity_prompt(spec)
+
+    if copied and copied[0].get("role") == "system":
+        existing = copied[0].get("content", "")
+        if "You are NEXUS, a local-first assistant" in existing:
+            return copied
+        copied[0] = {"role": "system", "content": f"{sys_content}\n\n{existing}".strip()}
         return copied
 
-    if copied and copied[0].get("role") == "system" and copied[0].get("content") == spec.system_prompt:
-        return copied
-
-    return [{"role": "system", "content": spec.system_prompt}] + copied
+    return [{"role": "system", "content": sys_content}] + copied

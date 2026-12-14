@@ -189,32 +189,37 @@ def _score_model_for_task(
         else:
             score += 20.0
 
-        # Prefer mid-to-large parameter tiers for deep reasoning when admitted
+        # Heavy confirmation-gated models stay strictly opt-in on explicit request unless workstation admitted
+        if spec.requires_confirmation:
+            score -= 85.0
         if 1.8 <= size_gb <= 3.6:
             score += 30.0
         elif size_gb > 3.6:
-            score += 40.0 if (allows_heavy_auto and admitted) else -30.0
+            score += 30.0 if (allows_heavy_auto and admitted) else -40.0
 
     elif task == "quick_chat":
-        if "ultra_light" in caps or "fast_chat" in caps or size_gb <= 1.2:
-            score += 115.0
+        if "ultra_light" in caps or size_gb <= 0.6:
+            score += 130.0
+            specialty_tag = "ultra-light router/chat"
+        elif "fast_chat" in caps or size_gb <= 1.2:
+            score += 105.0
             specialty_tag = "low-latency chat"
         elif size_gb <= 1.8:
-            score += 65.0
+            score += 55.0
         if is_heavy:
-            score -= 80.0
+            score -= 90.0
 
     else:  # general_chat
         if "general_chat" in caps or spec.tag == DEFAULT_CHAT_MODEL:
-            score += 105.0
-            specialty_tag = "general assistant"
+            score += 125.0
+            specialty_tag = "general assistant (default)"
         elif "fast_chat" in caps:
-            score += 90.0
+            score += 85.0
             specialty_tag = "fast assistant"
         elif "coding" in caps:
-            score += 40.0
-        if is_heavy:
-            score -= 55.0
+            score += 30.0
+        if size_gb >= 1.5 or is_heavy:
+            score -= 45.0
 
     # Admission gate penalty so unrunnable models never win automatically
     if admitted:

@@ -1,7 +1,9 @@
 import {
   Project,
+  ProjectAdvisorResponse,
   DiscoverySession,
   DiscoveryQuestion,
+  FileUndoBatch,
   ProjectSpecification,
   MemoryItem,
   MemorySearchResponse,
@@ -19,11 +21,18 @@ import {
   Level2RouteResponse,
   Level2ActionLog,
   CustomAllowlistApp,
+  DesktopInspectResponse,
+  DesktopWindowInfo,
   AIRouteDecision,
   ApprovalScope,
   FreeToolsCatalogResponse,
   ModelBenchmarkEntry,
-  TaskAssignmentsResponse
+  SelfQueryResponse,
+  TaskAssignmentsResponse,
+  VoiceSettings,
+  VoiceSpeakResponse,
+  VoiceStatus,
+  VoiceTranscribeResponse
 } from '../types';
 
 const API_BASE = 'http://127.0.0.1:8765/api';
@@ -125,6 +134,16 @@ export const api = {
       if (!res.ok) throw new Error(`HTTP ${res.status}: Shutdown failed`);
       return await res.json();
     },
+    selfQuery: async (message: string, inputSource: string = 'user_typed'): Promise<SelfQueryResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/system/self-query`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ message, input_source: inputSource })
+      });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return await res.json();
+    },
   },
 
   resources: {
@@ -148,16 +167,33 @@ export const api = {
       safeFetch<ResourceLimits>(
         `${API_BASE}/resources/limits`,
         undefined,
-        { max_cpu_percent: 85, min_ram_gb: 1.5, max_concurrent_tasks: 2, active_workers: [] }
+        {
+          max_cpu_percent: 80,
+          min_ram_gb: 2.0,
+          max_concurrent_tasks: 2,
+          mute_resource_notifications: false,
+          active_workers: []
+        }
       ),
     updateLimits: async (limits: Partial<ResourceLimits>) => {
+      const payload: Record<string, unknown> = {};
+      if (limits.max_cpu_percent !== undefined) payload.max_cpu_percent = limits.max_cpu_percent;
+      if (limits.min_ram_gb !== undefined) payload.min_ram_gb = limits.min_ram_gb;
+      if (limits.max_concurrent_tasks !== undefined) payload.max_concurrent_tasks = limits.max_concurrent_tasks;
+      if (limits.mute_resource_notifications !== undefined) {
+        payload.mute_resource_notifications = limits.mute_resource_notifications;
+      }
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await nexusFetch(`${API_BASE}/resources/limits`, {
         method: 'POST',
         headers,
-        body: JSON.stringify(limits)
+        body: JSON.stringify(payload)
       });
-      return await res.json();
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        throw new Error(typeof data?.detail === 'string' ? data.detail : `HTTP ${res.status}`);
+      }
+      return data;
     }
   },
 
@@ -272,7 +308,25 @@ export const api = {
         body: JSON.stringify({ name, description, initial_spec: initialSpec })
       }),
     approve: (id: string) =>
-      safeFetch<any>(`${API_BASE}/projects/${id}/approve`, { method: 'POST' })
+      safeFetch<any>(`${API_BASE}/projects/${id}/approve`, { method: 'POST' }),
+    advise: async (payload: {
+      idea: string;
+      answers?: Record<string, string>;
+      follow_up_question?: string;
+      constraints?: string;
+      model_name?: string;
+      use_ai?: boolean;
+    }): Promise<ProjectAdvisorResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/projects/advise`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
   },
 
   ai: {
@@ -374,6 +428,7 @@ export const api = {
         error?: string;
         tokens_per_second?: number;
         eval_count?: number;
+        truncated?: boolean;
       }) => void,
       modelName: string = 'gemma3:1b',
       signal?: AbortSignal,
@@ -651,6 +706,47 @@ export const api = {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
+    },
+    undoBatches: (limit: number = 20): Promise<FileUndoBatch[]> =>
+      safeFetch<FileUndoBatch[]>(`${API_BASE}/actions/undo/batches?limit=${limit}`, undefined, []),
+    undoBatch: async (batchId: string): Promise<{ undone: boolean; restored_count: number; reply: string }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/actions/undo/${encodeURIComponent(batchId)}`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    desktopWindows: (limit: number = 25): Promise<DesktopWindowInfo[]> =>
+      safeFetch<DesktopWindowInfo[]>(`${API_BASE}/actions/desktop/windows?limit=${limit}`, undefined, []),
+    desktopInspect: async (hwnd: number): Promise<DesktopInspectResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/actions/desktop/inspect`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ hwnd })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    desktopStage: async (payload: {
+      hwnd: number;
+      action: 'focus_window' | 'invoke_control' | 'set_control_text';
+      control_name?: string;
+      text?: string;
+    }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/actions/desktop/stage`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
     }
   },
 
@@ -676,6 +772,79 @@ export const api = {
         body: JSON.stringify({ tool_id: toolId, query })
       });
       const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+  },
+
+  voice: {
+    status: (): Promise<VoiceStatus> =>
+      safeFetch<VoiceStatus>(`${API_BASE}/voice/status`, undefined, {
+        mode: 'push_to_talk_only',
+        passive_listening: false,
+        is_speaking: false,
+        is_transcribing: false,
+        last_stt_ms: null,
+        last_tts_ms: null,
+        last_stt_engine: null,
+        last_tts_engine: null,
+        limits: { max_audio_bytes: 10 * 1024 * 1024, max_text_chars: 1500 },
+        engines: {
+          stt: { ready: false, active_engine: null, installed_engines: [] },
+          tts: { ready: false, active_engine: null, installed_engines: [] }
+        },
+        settings: {
+          tts_enabled: true,
+          speak_main_chat: false,
+          stt_model: 'base',
+          tts_rate: 185,
+          preferred_tts: 'auto'
+        }
+      }),
+    updateSettings: async (settings: Partial<VoiceSettings>) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/voice/settings`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(settings)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data as { status: string; settings: VoiceSettings; voice: VoiceStatus };
+    },
+    transcribe: async (audioBlob: Blob, filename: string = 'recording.wav', language?: string): Promise<VoiceTranscribeResponse> => {
+      const form = new FormData();
+      form.append('file', audioBlob, filename);
+      form.append('input_source', 'voice_user');
+      if (language) form.append('language', language);
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/voice/transcribe`, {
+        method: 'POST',
+        headers,
+        body: form
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    speak: async (text: string, source: 'voice' | 'main_chat' = 'voice', force: boolean = false): Promise<VoiceSpeakResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/voice/speak`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ text, source, force })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    stop: async (): Promise<{ stopped: boolean }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/voice/stop`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json().catch(() => ({ stopped: false }));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       return data;
     }

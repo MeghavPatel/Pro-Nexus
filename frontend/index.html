@@ -1,22 +1,28 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/nexus-icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>NEXUS — Local-First Personal AI Operating System</title>
+    <title>NEXUS — Spatial AI Workspace</title>
+    <script>
+      try {
+        if (localStorage.getItem('nexus-theme') === 'dark') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
     <style>
-      /* Keep body transparent so transparent companion window shows no solid box; mainWindow sets #0B0C10 */
+      /* Keep body transparent so transparent companion window shows no solid box */
       html, body {
         background-color: transparent;
-        color: #F0F1F7;
         margin: 0;
         padding: 0;
         overflow: hidden;
       }
     </style>
   </head>
-  <body class="bg-transparent text-nexus-text antialiased selection:bg-lavender/20 selection:text-lavender">
+  <body class="bg-transparent text-spatial-ink font-sans antialiased">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

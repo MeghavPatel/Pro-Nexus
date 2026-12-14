@@ -1,6 +1,6 @@
 {
   "name": "nexus-desktop",
-  "version": "1.0.0",
+  "version": "1.5.0",
   "description": "NEXUS Desktop Shell with Process Supervisor & Dynamic Island",
   "main": "dist/main.js",
   "scripts": {
@@ -8,6 +8,41 @@
     "test": "tsc && node --test tests/*.test.mjs",
     "launch": "electron .",
     "start": "tsc && electron ."
+  },
+  "build": {
+    "appId": "com.nexus.localai.os",
+    "productName": "NEXUS AI",
+    "directories": {
+      "output": "../release"
+    },
+    "files": [
+      "dist/**/*",
+      "assets/**/*",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../frontend/dist",
+        "to": "frontend/dist"
+      },
+      {
+        "from": "../backend",
+        "to": "backend",
+        "filter": [
+          "**/*",
+          "!data/**/*",
+          "!models/**/*.gguf",
+          "!**/__pycache__/**/*"
+        ]
+      }
+    ],
+    "win": {
+      "icon": "assets/nexus.ico",
+      "target": [
+        "nsis",
+        "portable"
+      ]
+    }
   },
   "dependencies": {},
   "devDependencies": {

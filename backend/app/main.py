@@ -14,6 +14,7 @@ from app.core.security import (
 from app.db.database import init_db
 from app.services.ai.factory import AIProviderFactory
 from app.services.resource_mgr import ResourceManager
+from app.services.voice import VoiceService
 from app.api.system import router as system_router
 from app.api.resources import router as resources_router
 from app.api.discovery import router as discovery_router
@@ -26,6 +27,7 @@ from app.api.workspace_files import router as workspace_router
 from app.api.research import router as research_router
 from app.api.actions import router as actions_router
 from app.api.free_apis import router as free_apis_router
+from app.api.voice import router as voice_router
 
 
 @asynccontextmanager
@@ -36,14 +38,15 @@ async def lifespan(app: FastAPI):
     res_mgr = ResourceManager.get_instance()
     await res_mgr.start_background_monitoring()
     yield
-    # Graceful shutdown: stop monitoring loop, embedded runtime, and release locks
+    # Graceful shutdown: stop monitoring loop, voice playback/models, embedded runtime, and release locks
+    VoiceService.get_instance().shutdown()
     await res_mgr.stop_background_monitoring()
     await AIProviderFactory.get_instance().embedded_provider.shutdown()
 
 
 app = FastAPI(
     title="NEXUS Local-First AI OS Core",
-    version="1.0.0-phase1",
+    version="1.5.0",
     lifespan=lifespan
 )
 
@@ -71,6 +74,7 @@ app.include_router(workspace_router)
 app.include_router(research_router)
 app.include_router(actions_router)
 app.include_router(free_apis_router)
+app.include_router(voice_router)
 
 
 @app.get("/")

@@ -3,21 +3,71 @@
 @tailwind utilities;
 
 :root {
+  color-scheme: light;
+  --spatial-ink: #1D1D1F;
+  --spatial-inv: #FFFFFF;
+  --spatial-muted: #515154;
+  --spatial-teal: #0071A4;
+  --spatial-green: #156E3B;
+  --spatial-amber: #B45309;
+  --spatial-red: #C92A2A;
+  --spatial-red-fill: #C92A2A;
+  --code-bg: #1C1E24;
+  --code-header: #252830;
+  --obsidian-bg: #E4E2DD;
+  --spatial-soft: rgba(0, 0, 0, 0.05);
+  --spatial-soft-hover: rgba(0, 0, 0, 0.09);
+  --spatial-border: rgba(0, 0, 0, 0.10);
+  --glass-bg: rgba(214, 222, 232, 0.56);
+  --glass-border: rgba(255, 255, 255, 0.80);
+  --glass-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.88), 0 18px 44px rgba(0, 0, 0, 0.08);
+  --pill-bg: rgba(255, 255, 255, 0.84);
+  --pill-border: rgba(255, 255, 255, 0.96);
+  --pill-shadow: 0 8px 24px rgba(0, 0, 0, 0.06);
+  --composer-bg: rgba(29, 29, 31, 0.92);
+  --composer-border: rgba(255, 255, 255, 0.16);
+  --composer-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14), 0 14px 36px rgba(0, 0, 0, 0.20);
+}
+
+html.dark {
   color-scheme: dark;
+  --spatial-ink: #F5F5F7;
+  --spatial-inv: #111318;
+  --spatial-muted: #A1A1AA;
+  --spatial-teal: #38BDF8;
+  --spatial-green: #34D399;
+  --spatial-amber: #FBBF24;
+  --spatial-red: #F87171;
+  --spatial-red-fill: #DC2626;
+  --code-bg: #111318;
+  --code-header: #191C24;
+  --obsidian-bg: #0C0E12;
+  --spatial-soft: rgba(255, 255, 255, 0.08);
+  --spatial-soft-hover: rgba(255, 255, 255, 0.14);
+  --spatial-border: rgba(255, 255, 255, 0.14);
+  --glass-bg: rgba(24, 26, 32, 0.72);
+  --glass-border: rgba(255, 255, 255, 0.12);
+  --glass-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.10), 0 18px 44px rgba(0, 0, 0, 0.42);
+  --pill-bg: rgba(36, 39, 46, 0.84);
+  --pill-border: rgba(255, 255, 255, 0.14);
+  --pill-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
+  --composer-bg: rgba(16, 18, 22, 0.92);
+  --composer-border: rgba(255, 255, 255, 0.16);
+  --composer-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12), 0 14px 36px rgba(0, 0, 0, 0.45);
 }
 
 body {
   background-color: transparent;
-  color: #F0F1F7;
-  font-family: 'Inter', system-ui, -apple-system, sans-serif;
+  color: var(--spatial-ink);
+  font-family: 'Inter', -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
   overflow: hidden;
   -webkit-font-smoothing: antialiased;
 }
 
-/* Minimal scrollbar */
+/* Minimal spatial scrollbar */
 ::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
+  width: 6px;
+  height: 6px;
 }
 
 ::-webkit-scrollbar-track {
@@ -25,53 +75,75 @@ body {
 }
 
 ::-webkit-scrollbar-thumb {
-  background: rgba(255, 255, 255, 0.1);
+  background: rgba(128, 134, 150, 0.35);
   border-radius: 9999px;
 }
 
 ::-webkit-scrollbar-thumb:hover {
-  background: rgba(157, 140, 255, 0.35);
+  background: var(--spatial-teal);
 }
 
-/* Clean Obsidian Command Surfaces (Low-CPU atmospheric sheen) */
-.nexus-surface {
-  background:
-    radial-gradient(65% 45% at 50% 0%, rgba(139, 92, 246, 0.08), transparent 65%),
-    #080A0F;
+/* visionOS Spatial Glass Surfaces */
+.vision-backdrop {
+  background-color: #E4E2DD;
+  background-image:
+    radial-gradient(circle at 16% 16%, rgba(186, 214, 232, 0.78), transparent 55%),
+    radial-gradient(circle at 84% 20%, rgba(232, 218, 200, 0.86), transparent 55%),
+    radial-gradient(circle at 50% 88%, rgba(203, 218, 226, 0.72), transparent 60%);
 }
 
-.nexus-sidebar {
-  background: linear-gradient(180deg, #0D1017 0%, #090B10 100%);
-  border-color: rgba(255, 255, 255, 0.075);
+html.dark .vision-backdrop {
+  background-color: #0C0E12;
+  background-image:
+    radial-gradient(circle at 16% 16%, rgba(14, 116, 144, 0.20), transparent 55%),
+    radial-gradient(circle at 84% 20%, rgba(39, 39, 42, 0.45), transparent 55%),
+    radial-gradient(circle at 50% 88%, rgba(15, 23, 42, 0.65), transparent 60%);
 }
 
+.vision-glass {
+  background: var(--glass-bg);
+  backdrop-filter: blur(48px) saturate(180%);
+  -webkit-backdrop-filter: blur(48px) saturate(180%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow);
+}
+
+.vision-pill,
 .nexus-card {
-  background: linear-gradient(180deg, rgba(20, 24, 36, 0.92) 0%, rgba(15, 19, 28, 0.96) 100%);
-  border: 1px solid rgba(255, 255, 255, 0.08);
-  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.05);
+  background: var(--pill-bg);
+  backdrop-filter: blur(32px) saturate(180%);
+  -webkit-backdrop-filter: blur(32px) saturate(180%);
+  border: 1px solid var(--pill-border);
+  box-shadow: var(--pill-shadow);
 }
 
+.vision-composer,
 .glass-composer {
-  background: rgba(19, 23, 34, 0.88);
-  backdrop-filter: blur(22px);
-  -webkit-backdrop-filter: blur(22px);
-  border: 1px solid rgba(255, 255, 255, 0.1);
-  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.45);
+  background: var(--composer-bg);
+  backdrop-filter: blur(36px) saturate(180%);
+  -webkit-backdrop-filter: blur(36px) saturate(180%);
+  border: 1px solid var(--composer-border);
+  box-shadow: var(--composer-shadow);
 }
 
-/* Mini Dynamic Island Obsidian Pill */
 .island-pill {
-  background: radial-gradient(120% 140% at 15% 0%, rgba(139, 92, 246, 0.16), rgba(11, 13, 18, 0.96) 55%);
-  backdrop-filter: blur(24px);
-  -webkit-backdrop-filter: blur(24px);
-  border: 1px solid rgba(167, 139, 250, 0.32);
+  background: var(--pill-bg);
+  backdrop-filter: blur(36px) saturate(185%);
+  -webkit-backdrop-filter: blur(36px) saturate(185%);
+  border: 1px solid var(--pill-border);
   box-shadow:
-    0 12px 36px rgba(0, 0, 0, 0.72),
-    0 0 22px -6px rgba(103, 232, 249, 0.25),
-    inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    0 14px 36px rgba(0, 0, 0, 0.22),
+    0 0 22px -6px rgba(56, 189, 248, 0.28),
+    inset 0 1px 0 rgba(255, 255, 255, 0.25);
 }
 
-/* Grok cosmic blob animations */
+.vision-field {
+  background: var(--spatial-soft);
+  border: 1px solid var(--spatial-border);
+  color: var(--spatial-ink);
+}
+
+/* Spatial Orb animations */
 @keyframes grok-float {
   0%, 100% {
     transform: translateY(0px) scale(1);
@@ -105,13 +177,13 @@ body {
 }
 
 .animate-grok-float {
-  animation: grok-float 3.4s ease-in-out infinite;
+  animation: grok-float 4.2s ease-in-out infinite;
 }
 
 .animate-grok-swirl {
-  animation: grok-swirl 9s linear infinite;
+  animation: grok-swirl 2.4s linear infinite;
 }
 
 .animate-grok-wave {
-  animation: grok-wave 0.9s ease-in-out infinite;
+  animation: grok-wave 0.85s ease-in-out infinite;
 }
