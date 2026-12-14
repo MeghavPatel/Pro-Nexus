@@ -72,6 +72,8 @@ test('DynamicIsland renders standby pill and ActionLogView renders audit header'
   const actionHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(ActionLogView, {}));
   assert.ok(actionHtml.includes('Level 2 Action Log &amp; Allowlist'), 'ActionLogView should display header');
   assert.ok(actionHtml.includes('Prompt-Injection Guarded'), 'ActionLogView should display safety guarantee');
+  assert.ok(actionHtml.includes('File Organization Batches (24h Verified Undo)'), 'ActionLogView should display 24h Undo card');
+  assert.ok(actionHtml.includes('Scoped Desktop Windows'), 'ActionLogView should display Phase 4B UIA panel');
 
   const memoryHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(MemoryManager, {}));
   assert.ok(memoryHtml.includes('What I Learned'), 'MemoryManager should render What I Learned tab');
@@ -82,6 +84,10 @@ test('DynamicIsland renders standby pill and ActionLogView renders audit header'
     React.createElement(ProjectList, { onSelectProject: () => {}, onStartDiscovery: () => {} })
   );
   assert.ok(projectHtml.includes('Read-Only Project Folder Helper'), 'ProjectList should render Project Intelligence helper');
+  assert.ok(
+    projectHtml.includes('Developer Project Planner &amp; Option Advisor'),
+    'ProjectList should render Developer Project Planner & Option Advisor'
+  );
 
   const headerHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(Header, {
@@ -101,6 +107,10 @@ test('DynamicIsland renders standby pill and ActionLogView renders audit header'
     })
   );
   assert.ok(headerHtml.includes('Auto'), 'Header should display Auto routing toggle');
+  assert.ok(headerHtml.includes('Projects'), 'Header should keep Projects tab');
+  assert.equal(headerHtml.includes('>Research<'), false, 'Header should not clutter top nav with Research');
+  assert.equal(headerHtml.includes('>Actions<'), false, 'Header should not clutter top nav with Actions');
+  assert.equal(headerHtml.includes('>Memory<'), false, 'Header should not clutter top nav with Memory');
 
   const { SettingsView } = await importTsxModule('src/components/settings/SettingsView.tsx');
   const settingsHtml = ReactDOMServer.renderToStaticMarkup(
@@ -196,6 +206,28 @@ test('SettingsView derives hardware-scaled RAM presets without exceeding host RA
   assert.equal(settings16Html.includes('>32 GB<'), false);
   assert.ok(settings16Html.includes('Voice Intelligence'));
   assert.ok(settings16Html.includes('Push-to-Talk Only'));
+  assert.ok(settings16Html.includes('Appearance &amp; Spatial Theme'));
+  assert.ok(settings16Html.includes('Light Glass'));
+  assert.ok(settings16Html.includes('Dark Mode'));
+
+  const darkSettingsHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(SettingsView, {
+      metrics: {
+        cpu_percent: 25,
+        ram_used_gb: 6.2,
+        ram_total_gb: 15.7,
+        ram_available_gb: 9.5,
+        ram_load_percent: 39,
+        status: 'normal',
+        active_tasks_count: 0,
+        can_start_heavy_task: true,
+        timestamp: 0,
+      },
+      onExitApp: () => {},
+      theme: 'dark',
+    })
+  );
+  assert.ok(darkSettingsHtml.includes('aria-pressed="true"'));
 });
 
 test('GrokBlob speaking state, WAV encoder, and VoiceSettingsCard render cleanly', async () => {

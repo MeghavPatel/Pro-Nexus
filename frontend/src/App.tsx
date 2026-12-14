@@ -22,6 +22,7 @@ import {
   ResourceMetrics
 } from './types';
 import { api } from './services/api';
+import { useThemeMode } from './hooks/useThemeMode';
 
 const FALLBACK_CHAT_MODELS: AIModelCatalogItem[] = [
   {
@@ -81,6 +82,7 @@ const FALLBACK_CHAT_MODELS: AIModelCatalogItem[] = [
 
 export const App: React.FC = () => {
   const isCompanionMode = window.location.hash === '#companion';
+  const { theme, setTheme, toggleTheme } = useThemeMode();
 
   const [activeTab, setActiveTab] = useState<NavigationTab>('chat');
   const [isSidebarCollapsed, setIsSidebarCollapsed] = useState(false);
@@ -286,177 +288,188 @@ export const App: React.FC = () => {
   }
 
   return (
-    <div className="w-screen h-screen flex nexus-surface text-slate-100 overflow-hidden">
-      {/* Left Navigation + FTS5 History Sidebar */}
-      <Sidebar
+    <div className="w-screen h-screen vision-backdrop p-3.5 sm:p-4 flex flex-col gap-3.5 text-spatial-ink overflow-hidden">
+      {/* Detached Floating 3-Pill visionOS Header */}
+      <Header
+        onMinimize={handleMinimize}
+        onExit={handleExit}
+        onEnterMiniMode={handleEnterMiniMode}
+        isInfoPanelOpen={isInfoPanelOpen}
+        onToggleInfoPanel={() => setIsInfoPanelOpen((prev) => !prev)}
+        providerStatus={providerStatus}
+        catalog={catalog}
+        selectedModel={selectedModel}
+        activeRoutedModel={activeRoutedModel}
+        autoRouting={autoRouting}
+        onToggleAutoRouting={() => setAutoRouting((prev) => !prev)}
+        isBusy={isBusy}
+        confirmedRestrictedModels={confirmedRestrictedModels}
+        onSelectModel={(m) => {
+          setAutoRouting(false);
+          void handleSelectModel(m);
+        }}
+        onRefreshModels={() => void refreshMetadata(true)}
         activeTab={activeTab}
         onSelectTab={setActiveTab}
-        isCollapsed={isSidebarCollapsed}
-        onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
-        onNewChat={() => {
-          setActiveConversationId(null);
-          setActiveTab('chat');
-        }}
-        conversations={conversations}
-        activeConversationId={activeConversationId}
-        onSelectConversation={(id) => {
-          setActiveConversationId(id);
-          setActiveTab('chat');
-        }}
-        onDeleteConversation={(id) => void handleDeleteConversation(id)}
+        metrics={metrics}
+        theme={theme}
+        onToggleTheme={toggleTheme}
       />
 
-      {/* Main Column */}
-      <div className="flex-1 flex flex-col min-w-0 h-full overflow-hidden">
-        <Header
-          onMinimize={handleMinimize}
-          onExit={handleExit}
-          onEnterMiniMode={handleEnterMiniMode}
-          isInfoPanelOpen={isInfoPanelOpen}
-          onToggleInfoPanel={() => setIsInfoPanelOpen((prev) => !prev)}
-          providerStatus={providerStatus}
-          catalog={catalog}
-          selectedModel={selectedModel}
-          activeRoutedModel={activeRoutedModel}
-          autoRouting={autoRouting}
-          onToggleAutoRouting={() => setAutoRouting((prev) => !prev)}
-          isBusy={isBusy}
-          confirmedRestrictedModels={confirmedRestrictedModels}
-          onSelectModel={(m) => {
-            setAutoRouting(false);
-            void handleSelectModel(m);
-          }}
-          onRefreshModels={() => void refreshMetadata(true)}
-        />
+      {/* Global Alerts */}
+      {switchError && (
+        <div className="max-w-7xl w-full mx-auto px-4 py-2 rounded-full vision-pill flex items-center justify-between gap-2 text-xs text-spatial-red shrink-0">
+          <span className="flex items-center gap-2">
+            <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+            {switchError}
+          </span>
+          <button type="button" onClick={() => setSwitchError(null)} className="hover:opacity-75">
+            <X className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      )}
 
-        {switchError && (
-          <div className="px-4 py-2 bg-red-500/15 border-b border-red-500/30 flex items-center justify-between gap-2 text-xs text-red-200 shrink-0">
-            <span className="flex items-center gap-2">
-              <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
-              {switchError}
+      {dueReminders.length > 0 && (
+        <div className="max-w-7xl w-full mx-auto px-4 py-2 rounded-full vision-pill flex items-center justify-between gap-3 text-xs text-spatial-amber shrink-0">
+          <div className="flex items-center gap-2 min-w-0">
+            <Bell className="w-3.5 h-3.5 shrink-0" />
+            <span className="font-medium truncate">
+              Reminder due: {dueReminders[0].title}
+              {dueReminders.length > 1 ? ` (+${dueReminders.length - 1} more)` : ''}
             </span>
-            <button type="button" onClick={() => setSwitchError(null)} className="text-red-300 hover:text-white">
-              <X className="w-3.5 h-3.5" />
+          </div>
+          <div className="flex items-center gap-2 shrink-0">
+            <button
+              type="button"
+              onClick={() => void handleMarkReminderDone(dueReminders[0].id)}
+              className="px-3 py-0.5 rounded-full bg-spatial-ink text-spatial-inv text-[11px] font-medium"
+            >
+              Done
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveTab('memory')}
+              className="px-3 py-0.5 rounded-full vision-field text-[11px]"
+            >
+              View All
             </button>
           </div>
-        )}
-
-        {dueReminders.length > 0 && (
-          <div className="px-4 py-2 bg-amber-500/10 border-b border-amber-500/25 flex items-center justify-between gap-3 text-xs text-amber-200 shrink-0">
-            <div className="flex items-center gap-2 min-w-0">
-              <Bell className="w-3.5 h-3.5 text-amber-300 shrink-0" />
-              <span className="font-medium truncate">
-                Reminder due: {dueReminders[0].title}
-                {dueReminders.length > 1 ? ` (+${dueReminders.length - 1} more)` : ''}
-              </span>
-            </div>
-            <div className="flex items-center gap-2 shrink-0">
-              <button
-                type="button"
-                onClick={() => void handleMarkReminderDone(dueReminders[0].id)}
-                className="px-2.5 py-1 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/30 text-[11px] font-medium"
-              >
-                Done
-              </button>
-              <button
-                type="button"
-                onClick={() => setActiveTab('memory')}
-                className="px-2.5 py-1 rounded bg-white/[0.06] hover:bg-white/[0.1] text-[11px]"
-              >
-                View All
-              </button>
-            </div>
-          </div>
-        )}
-
-        <div className="flex-1 flex min-h-0 overflow-hidden">
-          <main className="flex-1 h-full overflow-hidden">
-            {activeTab === 'chat' && (
-              <ConversationWorkspace
-                onStartDiscovery={() => setActiveTab('discovery')}
-                activeProject={activeProject}
-                activeConversationId={activeConversationId}
-                onConversationCreated={(id) => setActiveConversationId(id)}
-                onConversationUpdated={() => void refreshConversations()}
-                providerStatus={providerStatus}
-                catalog={catalog}
-                selectedModel={selectedModel}
-                autoRouting={autoRouting}
-                confirmedRestrictedModels={confirmedRestrictedModels}
-                pendingConfirmModel={null}
-                switchError={null}
-                onDismissSwitchError={() => setSwitchError(null)}
-                onCancelConfirmModel={() => setPendingConfirmModel(null)}
-                onConfirmRestrictedModel={() => void handleConfirmRestricted()}
-                isBusy={isBusy}
-                onBusyChange={setIsBusy}
-                onRefreshMetadata={refreshMetadata}
-                onUpdateModelSync={(m) => setSelectedModel(m)}
-                onActiveRoutedModelChange={setActiveRoutedModel}
-                externalPrompt={pendingExternalPrompt}
-                onClearExternalPrompt={() => setPendingExternalPrompt(null)}
-              />
-            )}
-
-            {activeTab === 'discovery' && <ProjectDiscovery />}
-
-            {activeTab === 'projects' && (
-              <ProjectList
-                onSelectProject={(p) => {
-                  setActiveProject(p);
-                  setActiveTab('chat');
-                }}
-                onStartDiscovery={() => setActiveTab('discovery')}
-                onAskCodeQuestion={(prompt) => {
-                  setPendingExternalPrompt(prompt);
-                  setActiveTab('chat');
-                }}
-              />
-            )}
-
-            {activeTab === 'research' && <ResearchView />}
-
-            {activeTab === 'actions' && <ActionLogView />}
-
-            {activeTab === 'memory' && <MemoryManager />}
-
-            {activeTab === 'settings' && (
-              <SettingsView metrics={metrics} onExitApp={handleExit} />
-            )}
-          </main>
-
-          <InfoPanel
-            isOpen={isInfoPanelOpen}
-            onToggle={() => setIsInfoPanelOpen((prev) => !prev)}
-            activeProject={activeProject}
-            metrics={metrics}
-            activeTask={activeTask}
-            providerStatus={providerStatus}
-          />
         </div>
+      )}
+
+      {/* Main Spatial Workspace: Floating Sidebar + Active Glass Container + Optional Drawer */}
+      <div className="max-w-7xl w-full mx-auto flex-1 flex items-stretch gap-4 min-h-0 overflow-hidden">
+        <Sidebar
+          activeTab={activeTab}
+          onSelectTab={setActiveTab}
+          isCollapsed={isSidebarCollapsed}
+          onToggleCollapse={() => setIsSidebarCollapsed((prev) => !prev)}
+          onNewChat={() => {
+            setActiveConversationId(null);
+            setActiveTab('chat');
+          }}
+          conversations={conversations}
+          activeConversationId={activeConversationId}
+          onSelectConversation={(id) => {
+            setActiveConversationId(id);
+            setActiveTab('chat');
+          }}
+          onDeleteConversation={(id) => void handleDeleteConversation(id)}
+        />
+
+        <main className="flex-1 h-full min-w-0 vision-glass rounded-3xl overflow-hidden flex flex-col">
+          {activeTab === 'chat' && (
+            <ConversationWorkspace
+              onStartDiscovery={() => setActiveTab('discovery')}
+              activeProject={activeProject}
+              activeConversationId={activeConversationId}
+              onConversationCreated={(id) => setActiveConversationId(id)}
+              onConversationUpdated={() => void refreshConversations()}
+              providerStatus={providerStatus}
+              catalog={catalog}
+              selectedModel={selectedModel}
+              autoRouting={autoRouting}
+              confirmedRestrictedModels={confirmedRestrictedModels}
+              pendingConfirmModel={null}
+              switchError={null}
+              onDismissSwitchError={() => setSwitchError(null)}
+              onCancelConfirmModel={() => setPendingConfirmModel(null)}
+              onConfirmRestrictedModel={() => void handleConfirmRestricted()}
+              isBusy={isBusy}
+              onBusyChange={setIsBusy}
+              onRefreshMetadata={refreshMetadata}
+              onUpdateModelSync={(m) => setSelectedModel(m)}
+              onActiveRoutedModelChange={setActiveRoutedModel}
+              externalPrompt={pendingExternalPrompt}
+              onClearExternalPrompt={() => setPendingExternalPrompt(null)}
+            />
+          )}
+
+          {activeTab === 'discovery' && <ProjectDiscovery />}
+
+          {activeTab === 'projects' && (
+            <ProjectList
+              onSelectProject={(p) => {
+                setActiveProject(p);
+                setActiveTab('chat');
+              }}
+              onStartDiscovery={() => setActiveTab('discovery')}
+              selectedModel={selectedModel}
+              onAskCodeQuestion={(prompt) => {
+                setPendingExternalPrompt(prompt);
+                setActiveTab('chat');
+              }}
+            />
+          )}
+
+          {activeTab === 'research' && <ResearchView />}
+
+          {activeTab === 'actions' && <ActionLogView />}
+
+          {activeTab === 'memory' && <MemoryManager />}
+
+          {activeTab === 'settings' && (
+            <SettingsView
+              metrics={metrics}
+              onExitApp={handleExit}
+              theme={theme}
+              onSetTheme={setTheme}
+              onOpenTab={setActiveTab}
+            />
+          )}
+        </main>
+
+        <InfoPanel
+          isOpen={isInfoPanelOpen}
+          onToggle={() => setIsInfoPanelOpen((prev) => !prev)}
+          activeProject={activeProject}
+          metrics={metrics}
+          activeTask={activeTask}
+          providerStatus={providerStatus}
+        />
       </div>
 
-      {/* Global Restricted Model Confirmation Modal (works from ANY tab) */}
+      {/* Global Restricted Model Confirmation Modal */}
       {pendingConfirmModel && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="max-w-md w-full rounded-2xl bg-[#131722] border border-amber-500/40 shadow-2xl p-5 space-y-4">
+        <div className="fixed inset-0 bg-black/55 backdrop-blur-md z-50 flex items-center justify-center p-4">
+          <div className="max-w-md w-full rounded-3xl vision-pill p-6 space-y-4">
             <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
+              <div className="w-9 h-9 rounded-2xl bg-amber-500/15 border border-amber-500/35 flex items-center justify-center text-spatial-amber shrink-0">
                 <ShieldAlert className="w-5 h-5" />
               </div>
               <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-slate-100">
+                <h3 className="text-sm font-semibold text-spatial-ink">
                   Confirm Restricted Model: {pendingConfirmModel.display_name}
                 </h3>
-                <p className="text-xs text-slate-400 leading-relaxed">
+                <p className="text-xs text-spatial-muted leading-relaxed">
                   {pendingConfirmModel.warning_message ||
                     'This model consumes substantial RAM and runs slower on integrated graphics.'}
                 </p>
               </div>
             </div>
 
-            <div className="rounded-xl bg-[#0B0D12] border border-white/[0.08] p-3 text-[11.5px] text-slate-400 space-y-1">
-              <div>• Minimum Available RAM: <span className="text-amber-300 font-mono">{pendingConfirmModel.min_ram_gb.toFixed(1)} GB</span></div>
+            <div className="rounded-2xl vision-field p-3 text-xs text-spatial-muted space-y-1">
+              <div>• Minimum Available RAM: <span className="text-spatial-amber font-mono">{pendingConfirmModel.min_ram_gb.toFixed(1)} GB</span></div>
               <div>• Single-Model Residence: Active local model will swap cleanly.</div>
             </div>
 
@@ -464,14 +477,14 @@ export const App: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setPendingConfirmModel(null)}
-                className="px-3.5 py-1.5 rounded-lg border border-white/10 text-xs text-slate-300 hover:bg-white/[0.06]"
+                className="px-4 py-1.5 rounded-full vision-field text-xs font-medium hover:opacity-80"
               >
                 Cancel
               </button>
               <button
                 type="button"
                 onClick={() => void handleConfirmRestricted()}
-                className="px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold"
+                className="px-4 py-1.5 rounded-full bg-spatial-ink text-spatial-inv text-xs font-semibold hover:opacity-90"
               >
                 Enable {pendingConfirmModel.display_name}
               </button>

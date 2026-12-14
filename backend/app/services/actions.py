@@ -31,6 +31,16 @@ from pydantic import BaseModel, Field
 
 from app.db.database import get_db_cursor, get_setting, set_setting
 from app.services.ai.factory import AIProviderFactory
+from app.services.desktop_agent import (
+    UIAAccessDeniedError,
+    execute_organize_plan,
+    execute_uia_plan,
+    inspect_window_controls,
+    list_allowlisted_windows,
+    preview_organize,
+    stage_uia_action,
+    undo_organize_batch,
+)
 from app.services.free_apis import resolve_youtube_play_url
 
 MAX_ACTION_LOG_ROWS = 500
@@ -1074,6 +1084,171 @@ async def _propose_stage_b_steps(message: str) -> Optional[List[Dict[str, Any]]]
     return _validate_stage_b_json(res.get("reply", ""), message)
 
 
+def _detect_file_organizer_intent(raw_cmd: str) -> Optional[Dict[str, Any]]:
+    """
+    Detect explicit user-typed file organization or undo requests inside allowlisted folders.
+    Always produces a Preview Plan requiring single-click Approve before any file moves.
+    """
+    low = (raw_cmd or "").strip().lower()
+    if not low or _SHELL_OR_PATH_RE.search(low):
+        return None
+
+    # 1) Explicit Undo request: "undo last organize", "undo file sort", "undo folder organization"
+    if re.search(r"\bundo\b.*\b(?:organize|organise|sort|sorting|move|files?|folder|batch|last)\b", low):
+        plan_id = _store_pending_plan([
+            {
+                "action": "open_folder",
+                "target": "downloads",
+                "display": "Restore files from latest unexpired organization batch (24h Undo)",
+            }
+        ])
+        _PENDING_PLANS[plan_id]["kind"] = "undo_organize"
+        return {
+            "handled": True,
+            "executed": False,
+            "mode": "plan_pending",
+            "plan_id": plan_id,
+            "steps": _PENDING_PLANS[plan_id]["steps"],
+            "reply": "Ready to restore files from your latest organization batch cleanly. Approve below to undo.",
+        }
+
+    # 2) Explicit File Organization request (Downloads, Desktop, Documents, Pictures, Videos, Music)
+    has_org_verb = bool(
+        re.search(r"\b(?:organize|organise|sort|arrange|tidy|clean\s+up|group|put\s+all)\b", low)
+    )
+    has_game_bucket = bool(re.search(r"\b(?:games?|game\s+files?)\b.*\b(?:one\s+(?:file|folder)|games?\s+folder|games?)\b", low))
+    if not (has_org_verb or has_game_bucket):
+        return None
+
+    folder_key = "downloads"
+    for candidate in ("downloads", "download", "desktop", "documents", "document", "pictures", "photos", "videos", "music"):
+        if re.search(rf"\b{candidate}\b", low):
+            folder_key = candidate
+            break
+    else:
+        # Must mention folder/files/games explicitly if no specific allowlisted folder name was given
+        if not re.search(r"\b(?:files?|folder|games?)\b", low):
+            return None
+
+    filter_kw: Optional[str] = None
+    target_sub: Optional[str] = None
+    if re.search(r"\b(?:games?|gaming)\b", low):
+        filter_kw = "games"
+        target_sub = "Games"
+
+    try:
+        preview = preview_organize(folder_key=folder_key, filter_keyword=filter_kw, target_subfolder=target_sub)
+    except ValueError as exc:
+        return {"handled": True, "executed": False, "mode": "failed", "reply": str(exc)}
+
+    if not preview.get("has_changes"):
+        return {
+            "handled": True,
+            "executed": False,
+            "mode": "executed",
+            "reply": preview["reply"],
+        }
+
+    moves = preview["moves"]
+    preview_steps = [
+        {
+            "action": "open_folder",
+            "target": preview["folder_key"],
+            "display": f"Move {m['filename']} → {m['category']}/",
+        }
+        for m in moves[:6]
+    ]
+    if len(moves) > 6:
+        preview_steps.append({
+            "action": "open_folder",
+            "target": preview["folder_key"],
+            "display": f"...and {len(moves) - 6} more file(s) inside {preview['folder_display']}",
+        })
+
+    plan_id = preview["plan_id"]
+    _PENDING_PLANS[plan_id] = {
+        "kind": "organize_plan",
+        "steps": preview_steps,
+        "created_at": time.time(),
+    }
+    return {
+        "handled": True,
+        "executed": False,
+        "mode": "plan_pending",
+        "plan_id": plan_id,
+        "steps": preview_steps,
+        "reply": preview["reply"],
+    }
+
+
+def _detect_desktop_uia_intent(raw_cmd: str) -> Optional[Dict[str, Any]]:
+    """
+    Detect explicit user-typed window focus or UI control inspection intents
+    matching live allowlisted Windows applications.
+    """
+    low = (raw_cmd or "").strip().lower()
+    if not low or _SHELL_OR_PATH_RE.search(low):
+        return None
+
+    # 1) "list open windows" / "show allowlisted windows"
+    if re.search(r"\b(?:list|show)\s+(?:open\s+|active\s+|allowlisted\s+)?windows\b", low):
+        wins = list_allowlisted_windows(limit=15)
+        if not wins:
+            return {"handled": True, "executed": True, "mode": "executed", "reply": "No allowlisted visible windows detected right now."}
+        lines = [f"Allowlisted open windows ({len(wins)}):"]
+        for w in wins[:8]:
+            lines.append(f"- {w['exe_name']} (HWND {w['hwnd']}, PID {w['pid']}): {w['title']}")
+        return {"handled": True, "executed": True, "mode": "executed", "reply": "\n".join(lines)}
+
+    # 2) "inspect <app> window" / "list controls in <app>"
+    inspect_m = re.match(
+        r"^(?:inspect|read\s+controls\s+(?:in|of)|list\s+controls\s+(?:in|of))\s+(?:the\s+)?([a-z0-9 ._-]+?)(?:\s+window)?$",
+        low,
+    )
+    if inspect_m:
+        app_hint = inspect_m.group(1).strip()
+        wins = list_allowlisted_windows(limit=25)
+        hit = next((w for w in wins if app_hint in w["exe_name"].lower() or app_hint in w["title"].lower()), None)
+        if not hit:
+            return {"handled": True, "executed": False, "mode": "failed", "reply": f"No visible allowlisted window matching '{app_hint}' is currently open."}
+        try:
+            res = inspect_window_controls(hit["hwnd"], max_controls=15)
+            ctrls = res["controls"]
+            preview_lines = [f"- {c['control_type']}: {c['name']}" for c in ctrls[:10]]
+            return {
+                "handled": True,
+                "executed": True,
+                "mode": "executed",
+                "reply": (
+                    f"Inspected {hit['exe_name']} ({hit['title']}) [ui_tree quarantined data, {res['controls_count']} controls]:\n"
+                    + ("\n".join(preview_lines) if preview_lines else "No named controls exposed.")
+                ),
+            }
+        except UIAAccessDeniedError as exc:
+            return {"handled": True, "executed": False, "mode": "failed", "reply": str(exc)}
+
+    # 3) "focus <app> window" / "switch to <app> window"
+    focus_m = re.match(
+        r"^(?:focus|switch\s+to|bring\s+to\s+front)\s+(?:the\s+)?([a-z0-9 ._-]+?)(?:\s+window)?$",
+        low,
+    )
+    if focus_m:
+        app_hint = focus_m.group(1).strip()
+        wins = list_allowlisted_windows(limit=25)
+        hit = next((w for w in wins if app_hint in w["exe_name"].lower() or app_hint in w["title"].lower()), None)
+        if not hit:
+            return {"handled": True, "executed": False, "mode": "failed", "reply": f"No visible allowlisted window matching '{app_hint}' found."}
+        staged = stage_uia_action(hit["hwnd"], action="focus_window", input_source="user_typed")
+        _PENDING_PLANS[staged["plan_id"]] = {
+            "kind": "uia_plan",
+            "steps": staged["steps"],
+            "created_at": time.time(),
+        }
+        return staged
+
+    return None
+
+
 async def route_level2_message(message: str, input_source: str = "unknown") -> Dict[str, Any]:
     """
     Main Level 2 router executed BEFORE chat streaming.
@@ -1091,6 +1266,14 @@ async def route_level2_message(message: str, input_source: str = "unknown") -> D
     low = raw_cmd.lower()
     if raw_cmd.endswith("?") or low.startswith(_QUESTION_STARTS):
         return {"handled": False, "mode": "chat"}
+
+    org_intent = _detect_file_organizer_intent(raw_cmd)
+    if org_intent is not None:
+        return org_intent
+
+    uia_intent = _detect_desktop_uia_intent(raw_cmd)
+    if uia_intent is not None:
+        return uia_intent
 
     clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(raw_cmd) if c and c.strip()]
     resolved_clauses = [_resolve_single_clause(c) for c in clauses]
@@ -1271,6 +1454,49 @@ def execute_pending_plan(
     plan = _PENDING_PLANS.pop(plan_id, None)
     if not plan:
         raise KeyError("Plan not found or already executed.")
+
+    plan_kind = plan.get("kind")
+    if plan_kind == "organize_plan":
+        res = execute_organize_plan(plan_id, approved=approved)
+        return {
+            "handled": True,
+            "executed": bool(res.get("executed")),
+            "mode": res.get("mode", "executed" if approved else "denied"),
+            "reply": res.get("reply", ""),
+            "batch_id": res.get("batch_id"),
+            "approval_scope": "once",
+        }
+    if plan_kind == "uia_plan":
+        res = execute_uia_plan(plan_id, approved=approved)
+        return {
+            "handled": True,
+            "executed": bool(res.get("executed")),
+            "mode": res.get("mode", "executed" if approved else "denied"),
+            "reply": res.get("reply", ""),
+            "approval_scope": "once",
+        }
+    if plan_kind == "undo_organize":
+        if not approved:
+            record_action_log("rejected", "undo_organize", "denied by user")
+            return {"handled": True, "executed": False, "mode": "denied", "reply": "Cancelled undo."}
+        try:
+            res = undo_organize_batch()
+            return {
+                "handled": True,
+                "executed": bool(res.get("undone")),
+                "mode": "executed" if res.get("undone") else "failed",
+                "reply": res.get("reply", "Restored files."),
+                "batch_id": res.get("batch_id"),
+                "approval_scope": "once",
+            }
+        except KeyError as exc:
+            return {
+                "handled": True,
+                "executed": False,
+                "mode": "failed",
+                "reply": str(exc),
+                "approval_scope": "once",
+            }
 
     if not approved:
         record_action_log("open_url", plan_id, "denied by user")

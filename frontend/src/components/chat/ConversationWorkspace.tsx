@@ -24,6 +24,7 @@ import {
 } from 'lucide-react';
 import { api } from '../../services/api';
 import { usePushToTalk } from '../../hooks/usePushToTalk';
+import { NexusLogo } from '../common/NexusLogo';
 import {
   AIModelCatalogItem,
   AIProviderStatus,
@@ -127,22 +128,22 @@ const CodeCard: React.FC<{ lang: string; body: string }> = ({ lang, body }) => {
   };
 
   return (
-    <div className="my-3 rounded-xl overflow-hidden border border-white/[0.08] bg-[#12151E]">
-      <pre className="p-4 text-[12.5px] leading-relaxed font-mono text-slate-200 overflow-x-auto">
-        <code>{body}</code>
-      </pre>
-      <div className="flex items-center justify-between px-3.5 py-2 border-t border-white/[0.06] bg-white/[0.02] text-[11px] text-slate-400">
-        <span className="font-mono tracking-wide">{lang}</span>
+    <div className="my-3 rounded-xl overflow-hidden border border-black/15 dark:border-white/10 bg-code-bg shadow-inner">
+      <div className="px-4 py-2 bg-code-header border-b border-white/10 flex items-center justify-between text-xs">
+        <span className="font-mono text-code-muted">{lang.toLowerCase()}</span>
         <button
           type="button"
           onClick={handleCopy}
-          className="flex items-center gap-1.5 text-slate-400 hover:text-white transition-colors"
+          className="flex items-center gap-1.5 text-code-accent font-medium hover:underline transition-opacity"
           title="Copy code"
         >
-          {copied ? <Check className="w-3.5 h-3.5 text-emerald-400" /> : <Copy className="w-3.5 h-3.5" />}
-          <span>{copied ? 'Copied' : 'Copy'}</span>
+          {copied ? <Check className="w-3.5 h-3.5 text-spatial-green" /> : <Copy className="w-3.5 h-3.5" />}
+          <span>{copied ? 'Copied!' : 'Copy code'}</span>
         </button>
       </div>
+      <pre className="p-4 text-[12.5px] leading-relaxed font-mono text-code-ink overflow-x-auto">
+        <code>{body}</code>
+      </pre>
     </div>
   );
 };
@@ -590,7 +591,13 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
     let finalEvalCount: number | undefined;
 
     try {
-      const chatHistory = [...priorHistory, userMsg].map((m) => ({
+      const isSyntheticNotice = (m: Message) => {
+        if (m.role !== 'assistant') return false;
+        const txt = (m.content || '').trim();
+        return txt.startsWith('[Notice:') || txt.startsWith('[Inference error:') || txt === '[Stopped]';
+      };
+
+      const chatHistory = [...priorHistory.filter((m) => !isSyntheticNotice(m)), userMsg].map((m) => ({
         role: m.role,
         content: m.content,
       }));
@@ -787,20 +794,20 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   ];
 
   return (
-    <div className="h-full flex flex-col justify-between overflow-hidden relative bg-[#0B0D12]">
+    <div className="h-full flex flex-col justify-between overflow-hidden relative bg-transparent">
       {/* Subtle switch error, resource alert, or restricted warning banner */}
       {(activeSpec.warning_message || switchError || resourceAlert) && (
-        <div className="px-6 pt-3 max-w-3xl mx-auto w-full space-y-2 shrink-0">
+        <div className="px-6 pt-4 max-w-4xl mx-auto w-full space-y-2 shrink-0">
           {activeSpec.warning_message && (
-            <div className="px-3 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-amber-200 text-[11px] flex items-center gap-2">
-              <ShieldAlert className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <div className="px-4 py-2 rounded-2xl vision-pill text-spatial-amber text-xs flex items-center gap-2">
+              <ShieldAlert className="w-3.5 h-3.5 shrink-0" />
               <span>{activeSpec.warning_message}</span>
             </div>
           )}
           {resourceAlert && (
-            <div className="px-3 py-1.5 rounded-lg bg-amber-500/15 border border-amber-500/35 text-amber-200 text-[11px] flex items-center justify-between gap-2">
+            <div className="px-4 py-2 rounded-2xl vision-pill text-spatial-amber text-xs flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 <span>{resourceAlert.text}</span>
               </span>
               <div className="flex items-center gap-2 shrink-0">
@@ -810,23 +817,23 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                     void api.resources.updateLimits({ mute_resource_notifications: true }).catch(() => {});
                     setResourceAlert(null);
                   }}
-                  className="px-2 py-0.5 rounded bg-amber-500/20 hover:bg-amber-500/30 border border-amber-400/30 text-[10px] text-amber-100"
+                  className="px-2.5 py-0.5 rounded-full bg-spatial-ink text-spatial-inv text-[11px] font-medium"
                 >
                   Mute Alerts
                 </button>
-                <button type="button" onClick={() => setResourceAlert(null)} className="text-amber-300 hover:text-white">
+                <button type="button" onClick={() => setResourceAlert(null)} className="hover:opacity-75">
                   <X className="w-3.5 h-3.5" />
                 </button>
               </div>
             </div>
           )}
           {switchError && (
-            <div className="px-3 py-1.5 rounded-lg bg-red-500/15 border border-red-500/30 text-red-200 text-[11px] flex items-center justify-between gap-2">
+            <div className="px-4 py-2 rounded-2xl vision-pill text-spatial-red text-xs flex items-center justify-between gap-2">
               <span className="flex items-center gap-1.5">
-                <AlertTriangle className="w-3.5 h-3.5 text-red-400 shrink-0" />
+                <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
                 {switchError}
               </span>
-              <button type="button" onClick={onDismissSwitchError} className="text-red-300 hover:text-white">
+              <button type="button" onClick={onDismissSwitchError} className="hover:opacity-75">
                 <X className="w-3.5 h-3.5" />
               </button>
             </div>
@@ -834,404 +841,334 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
         </div>
       )}
 
-      {/* Restricted Model Confirmation Modal */}
-      {pendingConfirmModel && (
-        <div className="fixed inset-0 bg-black/70 backdrop-blur-sm z-50 flex items-center justify-center p-4">
-          <div className="max-w-md w-full rounded-2xl bg-[#131722] border border-amber-500/40 shadow-2xl p-5 space-y-4">
-            <div className="flex items-start gap-3">
-              <div className="w-9 h-9 rounded-xl bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
-                <ShieldAlert className="w-5 h-5" />
-              </div>
-              <div className="space-y-1">
-                <h3 className="text-sm font-semibold text-slate-100">
-                  Confirm Restricted Model: {pendingConfirmModel.display_name}
-                </h3>
-                <p className="text-xs text-slate-400 leading-relaxed">
-                  {pendingConfirmModel.warning_message ||
-                    'This model consumes substantial RAM and runs slower on integrated graphics.'}
-                </p>
-              </div>
-            </div>
-
-            <div className="rounded-xl bg-[#0B0D12] border border-white/[0.08] p-3 text-[11.5px] text-slate-400 space-y-1">
-              <div>• Minimum Available RAM: <span className="text-amber-300 font-mono">{pendingConfirmModel.min_ram_gb.toFixed(1)} GB</span></div>
-              <div>• Single-Model Residence: Active local model will swap cleanly.</div>
-            </div>
-
-            <div className="flex items-center justify-end gap-2">
-              <button
-                type="button"
-                onClick={onCancelConfirmModel}
-                className="px-3.5 py-1.5 rounded-lg border border-white/10 text-xs text-slate-300 hover:bg-white/[0.06]"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={onConfirmRestrictedModel}
-                className="px-3.5 py-1.5 rounded-lg bg-amber-500/20 hover:bg-amber-500/30 border border-amber-500/40 text-amber-200 text-xs font-semibold"
-              >
-                Enable {pendingConfirmModel.display_name}
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-
       {/* Center Message Canvas */}
       <div className="flex-1 overflow-y-auto px-6 py-6">
-        <div className="max-w-3xl mx-auto w-full space-y-6">
+        <div className="max-w-4xl mx-auto w-full space-y-5">
           {messages.length === 0 ? (
-            <div className="pt-20 pb-8 flex flex-col items-center text-center space-y-3 select-none">
-              <div className="w-10 h-10 rounded-xl border border-white/[0.09] bg-[#131722] flex items-center justify-center text-slate-200">
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none">
-                  <path
-                    d="M4.5 19V5L19.5 19V5"
-                    stroke="currentColor"
-                    strokeWidth="1.9"
-                    strokeLinecap="round"
-                    strokeLinejoin="round"
-                  />
-                </svg>
+            <div className="pt-16 pb-6 flex flex-col items-center text-center space-y-3 select-none">
+              <div className="w-14 h-14 rounded-full vision-pill flex items-center justify-center shadow-md">
+                <NexusLogo size={34} />
               </div>
-              <h2 className="text-lg font-semibold text-slate-100 tracking-tight">
+              <h2 className="text-xl font-semibold text-spatial-ink tracking-tight">
                 What would you like to work on?
               </h2>
-              <p className="text-xs text-slate-500 max-w-md">
-                Running privately on your machine with {activeSpec.display_name}. Chats save automatically and are searchable via FTS5.
+              <p className="text-xs text-spatial-muted max-w-md leading-relaxed">
+                Running privately on your machine with <span className="font-mono text-spatial-ink">{activeSpec.display_name}</span>. Chats save locally and index automatically with SQLite FTS5.
               </p>
             </div>
           ) : (
-            messages.map((m) => (
-              <div key={m.id} className="flex items-start gap-3.5 group">
-                {/* Role Emblem */}
-                <div
-                  className={`w-7 h-7 rounded-lg flex items-center justify-center shrink-0 mt-0.5 border ${
-                    m.role === 'user'
-                      ? 'bg-white/[0.04] border-white/[0.08] text-slate-400'
-                      : 'bg-[#131722] border-white/[0.1] text-slate-200'
-                  }`}
-                >
-                  {m.role === 'user' ? (
-                    <User className="w-3.5 h-3.5" />
-                  ) : (
-                    <svg width="14" height="14" viewBox="0 0 24 24" fill="none">
-                      <path
-                        d="M4.5 19V5L19.5 19V5"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                      />
-                    </svg>
-                  )}
+            messages.map((m) =>
+              m.role === 'user' ? (
+                <div key={m.id} className="flex flex-col items-end gap-2">
+                  <div className="max-w-xl px-5 py-3.5 rounded-2xl bg-[#1D1D1F] dark:bg-spatial-blue text-white text-sm leading-relaxed shadow-md whitespace-pre-wrap">
+                    {m.content}
+                  </div>
                 </div>
+              ) : (
+                <div key={m.id} className="vision-pill rounded-2xl p-5 sm:p-6 flex flex-col gap-3.5">
+                  {/* Assistant Card Header */}
+                  <div className="flex items-center justify-between gap-3 flex-wrap">
+                    <div className="flex items-center gap-2 min-w-0">
+                      <NexusLogo size={24} />
+                      <span className="text-sm font-semibold text-spatial-ink">NEXUS</span>
+                      <span className="text-xs font-mono text-spatial-teal tabular-nums truncate">
+                        {m.isMock ? 'Mock' : m.model || selectedModel}
+                        {m.tps && !m.wasCancelled ? ` · ${m.tps} tok/s` : ''}
+                      </span>
+                      {m.decisionReason && (
+                        <span className="text-[11px] text-spatial-muted truncate hidden md:inline" title={m.decisionReason}>
+                          · {m.decisionReason}
+                        </span>
+                      )}
+                    </div>
 
-                {/* Body */}
-                <div className="flex-1 min-w-0">
-                  {m.role === 'user' ? (
-                    <p className="text-[13.5px] leading-relaxed text-slate-100 whitespace-pre-wrap pt-0.5">
-                      {m.content}
-                    </p>
-                  ) : (
-                    <div className="space-y-1">
-                      <div className="text-[13.5px] leading-7 text-slate-200">
-                        {m.content ? (
-                          splitMarkdownSegments(m.content).map((seg, idx) =>
-                            seg.type === 'code' ? (
-                              <CodeCard key={idx} lang={seg.lang || 'CODE'} body={seg.body} />
-                            ) : (
-                              <span key={idx} className="whitespace-pre-wrap">
-                                {seg.body}
-                              </span>
-                            )
-                          )
+                    {m.content && (
+                      <div className="flex items-center gap-1.5 text-xs shrink-0">
+                        <button
+                          type="button"
+                          onClick={() => void handleToggleReadAloud(m.id, m.content)}
+                          className="px-2.5 py-1 rounded-full bg-[var(--spatial-soft)] hover:bg-[var(--spatial-soft-hover)] text-spatial-ink font-medium inline-flex items-center gap-1 transition-colors"
+                          title={speakingMsgId === m.id ? 'Stop speaking' : 'Read aloud offline'}
+                        >
+                          {speakingMsgId === m.id ? (
+                            <>
+                              <VolumeX className="w-3 h-3 text-spatial-red" />
+                              <span>Stop</span>
+                            </>
+                          ) : (
+                            <>
+                              <Volume2 className="w-3 h-3 text-spatial-teal" />
+                              <span>Speak</span>
+                            </>
+                          )}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleCopyMessage(m.id, m.content)}
+                          className="px-2.5 py-1 rounded-full bg-[var(--spatial-soft)] hover:bg-[var(--spatial-soft-hover)] text-spatial-ink font-medium inline-flex items-center gap-1 transition-colors"
+                          title="Copy response"
+                        >
+                          {copiedMsgId === m.id ? (
+                            <>
+                              <Check className="w-3 h-3 text-spatial-green" />
+                              <span className="text-spatial-green">Copied</span>
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="w-3 h-3" />
+                              <span>Copy</span>
+                            </>
+                          )}
+                        </button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Response Body + Code Blocks */}
+                  <div className="text-sm leading-relaxed text-spatial-ink">
+                    {m.content ? (
+                      splitMarkdownSegments(m.content).map((seg, idx) =>
+                        seg.type === 'code' ? (
+                          <CodeCard key={idx} lang={seg.lang || 'CODE'} body={seg.body} />
                         ) : (
-                          <span className="text-slate-500 text-xs">
-                            {isStopping ? 'Stopping generation...' : `Thinking${m.model ? ` with ${m.model}` : ''}...`}
+                          <span key={idx} className="whitespace-pre-wrap">
+                            {seg.body}
                           </span>
-                        )}
+                        )
+                      )
+                    ) : (
+                      <span className="text-spatial-muted text-xs">
+                        {isStopping ? 'Stopping generation...' : `Thinking${m.model ? ` with ${m.model}` : ''}...`}
+                      </span>
+                    )}
+                  </div>
+
+                  {/* Action Plan Strip */}
+                  {m.planCard && (
+                    <div className="rounded-2xl vision-field p-4 space-y-2.5">
+                      <div className="flex items-center justify-between gap-2 text-xs">
+                        <span className="flex items-center gap-1.5 font-semibold text-spatial-ink">
+                          <Zap className="w-3.5 h-3.5 text-spatial-teal" />
+                          <span>Action Plan</span>
+                        </span>
+                        <span
+                          className={`text-[11px] font-medium px-2.5 py-0.5 rounded-full capitalize ${
+                            m.planCard.status === 'executed'
+                              ? 'bg-spatial-green text-white'
+                              : m.planCard.status === 'denied' || m.planCard.status === 'failed'
+                              ? 'bg-spatial-red-fill text-white'
+                              : 'bg-spatial-amber text-white'
+                          }`}
+                        >
+                          {m.planCard.status}
+                        </span>
                       </div>
 
-                      {m.planCard && (
-                        <div className="mt-2.5 rounded-xl border border-white/[0.1] bg-[#131722] p-3.5 space-y-2.5">
-                          <div className="flex items-center justify-between gap-2 text-xs">
-                            <span className="flex items-center gap-1.5 font-semibold text-slate-100">
-                              <Zap className="w-3.5 h-3.5 text-cyan-300" />
-                              Action Plan
-                            </span>
-                            <span className="text-[10px] font-mono uppercase px-2 py-0.5 rounded bg-white/[0.06] text-slate-300">
-                              {m.planCard.status}
-                            </span>
+                      <div className="space-y-1 text-xs font-mono text-spatial-muted">
+                        {m.planCard.steps.map((st, idx) => (
+                          <div key={idx} className="flex items-center gap-2">
+                            <span>{idx + 1}.</span>
+                            <span>{st.display}</span>
                           </div>
+                        ))}
+                      </div>
 
-                          <div className="space-y-1 text-xs text-slate-300">
-                            {m.planCard.steps.map((st, idx) => (
-                              <div key={idx} className="flex items-center gap-2">
-                                <span className="text-[10px] font-mono text-slate-500">{idx + 1}.</span>
-                                <span>{st.display}</span>
-                              </div>
-                            ))}
-                          </div>
-
-                          {m.planCard.isEditing && m.planCard.status === 'pending' && (
-                            <input
-                              type="text"
-                              value={m.planCard.editableQuery}
-                              onChange={(e) => {
-                                const val = e.target.value;
-                                setMessages((prev) =>
-                                  prev.map((row) =>
-                                    row.id === m.id && row.planCard
-                                      ? { ...row, planCard: { ...row.planCard, editableQuery: val } }
-                                      : row
-                                  )
-                                );
-                              }}
-                              placeholder="Edit search query or HTTPS URL..."
-                              className="w-full h-8 px-2.5 rounded-lg bg-[#0B0D12] border border-white/15 text-xs text-slate-100 focus:outline-none"
-                            />
-                          )}
-
-                          {m.planCard.status === 'pending' && (
-                            <div className="flex items-center gap-2 flex-wrap pt-0.5">
-                              <button
-                                type="button"
-                                onClick={() => void handlePlanDecision(m.id, true, 'once')}
-                                className="flex items-center gap-1 px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold"
-                              >
-                                <Play className="w-3 h-3" />
-                                <span>Approve</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handlePlanDecision(m.id, true, 'session')}
-                                className="px-2.5 py-1 rounded-lg bg-cyan-500/10 hover:bg-cyan-500/20 border border-cyan-500/30 text-xs text-cyan-200"
-                                title="Trust this domain for this NEXUS session"
-                              >
-                                Session
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handlePlanDecision(m.id, true, 'always')}
-                                className="px-2.5 py-1 rounded-lg bg-violet-500/15 hover:bg-violet-500/25 border border-violet-500/35 text-xs text-violet-200"
-                                title="Always trust this HTTPS domain (revocable in Actions)"
-                              >
-                                Always
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setMessages((prev) =>
-                                    prev.map((row) =>
-                                      row.id === m.id && row.planCard
-                                        ? {
-                                            ...row,
-                                            planCard: {
-                                              ...row.planCard,
-                                              isEditing: !row.planCard.isEditing,
-                                            },
-                                          }
-                                        : row
-                                    )
-                                  )
-                                }
-                                className="flex items-center gap-1 px-2.5 py-1 rounded-lg border border-white/10 text-xs text-slate-300 hover:bg-white/[0.06]"
-                              >
-                                <Edit3 className="w-3 h-3" />
-                                <span>{m.planCard.isEditing ? 'Done Edit' : 'Edit'}</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => void handlePlanDecision(m.id, false)}
-                                className="px-2.5 py-1 rounded-lg border border-white/10 text-xs text-slate-400 hover:text-white hover:bg-white/[0.06]"
-                              >
-                                Deny
-                              </button>
-                            </div>
-                          )}
-
-                          {m.planCard.status === 'executed' && (
-                            <div className="flex items-center gap-1.5 text-[11px] text-emerald-300">
-                              <CheckCircle2 className="w-3.5 h-3.5" />
-                              <span>Executed & logged</span>
-                            </div>
-                          )}
-                        </div>
+                      {m.planCard.isEditing && m.planCard.status === 'pending' && (
+                        <input
+                          type="text"
+                          value={m.planCard.editableQuery}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setMessages((prev) =>
+                              prev.map((row) =>
+                                row.id === m.id && row.planCard
+                                  ? { ...row, planCard: { ...row.planCard, editableQuery: val } }
+                                  : row
+                              )
+                            );
+                          }}
+                          placeholder="Edit search query or HTTPS URL..."
+                          className="w-full h-8 px-3 rounded-full vision-field text-xs focus:outline-none"
+                        />
                       )}
 
-                      {m.suggestionCard && m.suggestionCard.status === 'pending' && (
-                        <div className="mt-2 flex items-center gap-2">
+                      {m.planCard.status === 'pending' && (
+                        <div className="flex items-center gap-2 flex-wrap pt-0.5">
                           <button
                             type="button"
-                            onClick={() => void handleConfirmSuggestion(m.id)}
-                            className="flex items-center gap-1.5 px-3 py-1 rounded-lg bg-emerald-500/20 hover:bg-emerald-500/30 border border-emerald-500/40 text-emerald-200 text-xs font-semibold"
+                            onClick={() => void handlePlanDecision(m.id, true, 'once')}
+                            className="flex items-center gap-1 px-4 py-1.5 rounded-full bg-spatial-ink text-spatial-inv text-xs font-semibold hover:opacity-90"
                           >
                             <Play className="w-3 h-3" />
-                            <span>Yes, open {m.suggestionCard.suggestion.display}</span>
+                            <span>Approve</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handlePlanDecision(m.id, true, 'session')}
+                            className="px-3 py-1.5 rounded-full vision-field text-xs text-spatial-teal font-medium hover:opacity-80"
+                            title="Trust this domain for this NEXUS session"
+                          >
+                            Session
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handlePlanDecision(m.id, true, 'always')}
+                            className="px-3 py-1.5 rounded-full vision-field text-xs text-spatial-ink font-medium hover:opacity-80"
+                            title="Always trust this HTTPS domain (revocable in Actions)"
+                          >
+                            Always
                           </button>
                           <button
                             type="button"
                             onClick={() =>
                               setMessages((prev) =>
                                 prev.map((row) =>
-                                  row.id === m.id && row.suggestionCard
+                                  row.id === m.id && row.planCard
                                     ? {
                                         ...row,
-                                        suggestionCard: { ...row.suggestionCard, status: 'dismissed' },
+                                        planCard: { ...row.planCard, isEditing: !row.planCard.isEditing },
                                       }
                                     : row
                                 )
                               )
                             }
-                            className="px-2.5 py-1 rounded-lg border border-white/10 text-xs text-slate-400 hover:text-white"
+                            className="flex items-center gap-1 px-3 py-1.5 rounded-full vision-field text-xs text-spatial-muted hover:text-spatial-ink"
                           >
-                            No
+                            <Edit3 className="w-3 h-3" />
+                            <span>{m.planCard.isEditing ? 'Done Edit' : 'Edit'}</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handlePlanDecision(m.id, false)}
+                            className="px-4 py-1.5 rounded-full vision-field text-spatial-red text-xs font-medium hover:opacity-80"
+                          >
+                            Deny
                           </button>
                         </div>
                       )}
 
-                      {m.unsupportedAppName !== undefined && window.nexusAPI?.system?.pickExecutable && (
-                        <div className="mt-2">
-                          <button
-                            type="button"
-                            disabled={Boolean(m.addedCustomApp)}
-                            onClick={async () => {
-                              const picked = await window.nexusAPI?.system?.pickExecutable?.();
-                              if (!picked || picked.error || !picked.executablePath) return;
-                              try {
-                                const saved = await api.actions.addCustomApp(
-                                  picked.displayName || m.unsupportedAppName || 'Custom App',
-                                  picked.executablePath,
-                                  m.unsupportedAppName ? [m.unsupportedAppName] : []
-                                );
-                                setMessages((prev) =>
-                                  prev.map((row) =>
-                                    row.id === m.id
-                                      ? {
-                                          ...row,
-                                          addedCustomApp: true,
-                                          content: `${row.content}\nAdded "${saved.display_name}" (${saved.executable_path}) cleanly. Try "open ${saved.display_name.toLowerCase()}".`,
-                                        }
-                                      : row
-                                  )
-                                );
-                              } catch (_) {}
-                            }}
-                            className={`flex items-center gap-1.5 px-3 py-1.5 rounded-lg border text-xs font-medium transition-colors ${
-                              m.addedCustomApp
-                                ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                                : 'bg-cyan-500/15 hover:bg-cyan-500/25 border-cyan-500/35 text-cyan-200'
-                            }`}
-                          >
-                            <Plus className="w-3.5 h-3.5" />
-                            <span>{m.addedCustomApp ? 'Added to Allowlist' : 'Browse .exe / Shortcut to Allow'}</span>
-                          </button>
-                        </div>
-                      )}
-
-                      {m.memoryCandidates && m.memoryCandidates.length > 0 && (
-                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
-                          {m.memoryCandidates.map((cand, cIdx) => (
-                            <button
-                              key={`${cand.key}-${cIdx}`}
-                              type="button"
-                              disabled={Boolean(cand.saved)}
-                              onClick={async () => {
-                                try {
-                                  await api.memory.add({
-                                    category: cand.category,
-                                    key: cand.key,
-                                    content: cand.content,
-                                    source: 'chat_approved',
-                                  });
-                                  setMessages((prev) =>
-                                    prev.map((row) =>
-                                      row.id === m.id && row.memoryCandidates
-                                        ? {
-                                            ...row,
-                                            memoryCandidates: row.memoryCandidates.map((x, j) =>
-                                              j === cIdx ? { ...x, saved: true } : x
-                                            ),
-                                          }
-                                        : row
-                                    )
-                                  );
-                                } catch (_) {}
-                              }}
-                              className={`flex items-center gap-1.5 px-2.5 py-1 rounded-lg border text-[11px] transition-colors ${
-                                cand.saved
-                                  ? 'bg-emerald-500/15 border-emerald-500/30 text-emerald-300'
-                                  : 'bg-violet-500/10 hover:bg-violet-500/20 border-violet-400/30 text-violet-200'
-                              }`}
-                            >
-                              <Sparkles className="w-3 h-3" />
-                              <span>{cand.saved ? 'Saved to Memory' : `Save to Memory? "${cand.content}"`}</span>
-                            </button>
-                          ))}
-                        </div>
-                      )}
-
-                      {m.content && (
-                        <div className="flex items-center flex-wrap gap-3 pt-1 text-[10.5px] text-slate-500">
-                          <span className="font-mono">
-                            {m.isMock ? 'Mock' : m.model || selectedModel}
-                            {m.tps && !m.wasCancelled ? ` · ${m.tps} tok/s` : ''}
-                          </span>
-                          {m.decisionReason && (
-                            <span className="text-[10px] text-slate-500 truncate max-w-md" title={m.decisionReason}>
-                              {m.decisionReason}
-                            </span>
-                          )}
-                          <button
-                            type="button"
-                            onClick={() => void handleToggleReadAloud(m.id, m.content)}
-                            className="opacity-0 group-hover:opacity-100 hover:text-cyan-300 transition-opacity flex items-center gap-1"
-                            title={speakingMsgId === m.id ? 'Stop speaking' : 'Read aloud offline'}
-                          >
-                            {speakingMsgId === m.id ? (
-                              <>
-                                <VolumeX className="w-3 h-3 text-cyan-300" />
-                                <span className="text-cyan-300">Stop</span>
-                              </>
-                            ) : (
-                              <>
-                                <Volume2 className="w-3 h-3" />
-                                <span>Speak</span>
-                              </>
-                            )}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => handleCopyMessage(m.id, m.content)}
-                            className="opacity-0 group-hover:opacity-100 hover:text-slate-200 transition-opacity flex items-center gap-1"
-                            title="Copy response"
-                          >
-                            {copiedMsgId === m.id ? (
-                              <>
-                                <Check className="w-3 h-3 text-emerald-400" />
-                                <span className="text-emerald-400">Copied</span>
-                              </>
-                            ) : (
-                              <>
-                                <Copy className="w-3 h-3" />
-                                <span>Copy</span>
-                              </>
-                            )}
-                          </button>
+                      {m.planCard.status === 'executed' && (
+                        <div className="flex items-center gap-1.5 text-[11px] text-spatial-green font-medium">
+                          <CheckCircle2 className="w-3.5 h-3.5" />
+                          <span>Executed &amp; logged</span>
                         </div>
                       )}
                     </div>
                   )}
+
+                  {m.suggestionCard && m.suggestionCard.status === 'pending' && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => void handleConfirmSuggestion(m.id)}
+                        className="flex items-center gap-1.5 px-3.5 py-1.5 rounded-full bg-spatial-ink text-spatial-inv text-xs font-semibold hover:opacity-90"
+                      >
+                        <Play className="w-3 h-3" />
+                        <span>Yes, open {m.suggestionCard.suggestion.display}</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setMessages((prev) =>
+                            prev.map((row) =>
+                              row.id === m.id && row.suggestionCard
+                                ? { ...row, suggestionCard: { ...row.suggestionCard, status: 'dismissed' } }
+                                : row
+                            )
+                          )
+                        }
+                        className="px-3 py-1.5 rounded-full vision-field text-xs text-spatial-muted hover:text-spatial-ink"
+                      >
+                        No
+                      </button>
+                    </div>
+                  )}
+
+                  {m.unsupportedAppName !== undefined && window.nexusAPI?.system?.pickExecutable && (
+                    <div className="pt-1">
+                      <button
+                        type="button"
+                        disabled={Boolean(m.addedCustomApp)}
+                        onClick={async () => {
+                          const picked = await window.nexusAPI?.system?.pickExecutable?.();
+                          if (!picked || picked.error || !picked.executablePath) return;
+                          try {
+                            const saved = await api.actions.addCustomApp(
+                              picked.displayName || m.unsupportedAppName || 'Custom App',
+                              picked.executablePath,
+                              m.unsupportedAppName ? [m.unsupportedAppName] : []
+                            );
+                            setMessages((prev) =>
+                              prev.map((row) =>
+                                row.id === m.id
+                                  ? {
+                                      ...row,
+                                      addedCustomApp: true,
+                                      content: `${row.content}\nAdded "${saved.display_name}" (${saved.executable_path}) cleanly. Try "open ${saved.display_name.toLowerCase()}".`,
+                                    }
+                                  : row
+                              )
+                            );
+                          } catch (_) {}
+                        }}
+                        className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full vision-field text-xs font-medium text-spatial-teal hover:opacity-80"
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                        <span>{m.addedCustomApp ? 'Added to Allowlist' : '+ Add .exe App'}</span>
+                      </button>
+                    </div>
+                  )}
+
+                  {m.memoryCandidates && m.memoryCandidates.length > 0 && (
+                    <div className="flex flex-wrap items-center gap-2 pt-1">
+                      {m.memoryCandidates.map((cand, cIdx) => (
+                        <button
+                          key={`${cand.key}-${cIdx}`}
+                          type="button"
+                          disabled={Boolean(cand.saved)}
+                          onClick={async () => {
+                            try {
+                              await api.memory.add({
+                                category: cand.category,
+                                key: cand.key,
+                                content: cand.content,
+                                source: 'chat_approved',
+                              });
+                              setMessages((prev) =>
+                                prev.map((row) =>
+                                  row.id === m.id && row.memoryCandidates
+                                    ? {
+                                        ...row,
+                                        memoryCandidates: row.memoryCandidates.map((x, j) =>
+                                          j === cIdx ? { ...x, saved: true } : x
+                                        ),
+                                      }
+                                    : row
+                                )
+                              );
+                            } catch (_) {}
+                          }}
+                          className={`inline-flex items-center gap-1.5 px-3.5 py-1 rounded-full border text-xs transition-colors ${
+                            cand.saved
+                              ? 'bg-spatial-green text-white border-transparent font-medium'
+                              : 'vision-field hover:opacity-85 text-spatial-ink'
+                          }`}
+                        >
+                          <Sparkles className="w-3 h-3 text-spatial-teal" />
+                          <span>{cand.saved ? 'Saved to Memory' : `Save to Memory? "${cand.content}"`}</span>
+                        </button>
+                      ))}
+                    </div>
+                  )}
                 </div>
-              </div>
-            ))
+              )
+            )
           )}
           <div ref={scrollAnchorRef} />
         </div>
       </div>
 
-      {/* Bottom Centered Composer Zone */}
+      {/* Bottom Detached Floating Smoked-Glass Composer Zone */}
       <div className="px-6 pb-5 pt-2 max-w-3xl mx-auto w-full space-y-2.5 shrink-0">
         {messages.length === 0 && (
           <div className="flex items-center justify-center flex-wrap gap-2">
@@ -1240,7 +1177,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                 key={pill.label}
                 type="button"
                 onClick={pill.action}
-                className="px-3.5 py-1.5 rounded-full text-[12px] text-slate-300 bg-[#131722] hover:bg-[#191E2C] border border-white/[0.08] transition-colors"
+                className="px-4 py-1.5 rounded-full text-xs font-medium vision-pill text-spatial-ink hover:opacity-80 transition-opacity"
               >
                 {pill.label}
               </button>
@@ -1248,15 +1185,34 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
           </div>
         )}
 
-        <div className="glass-composer rounded-full px-3 py-1.5 flex items-center gap-2 transition-colors focus-within:border-white/25 relative">
-          {voiceNotice && (
-            <div className="absolute left-4 -top-7 px-2.5 py-0.5 rounded-full bg-amber-500/20 border border-amber-500/40 text-[11px] text-amber-200 flex items-center gap-1.5">
-              <span>{voiceNotice}</span>
-              <button type="button" onClick={() => setVoiceNotice(null)} className="hover:text-white">
-                <X className="w-3 h-3" />
-              </button>
+        {(ptt.isRecording || ptt.isTranscribing || voiceNotice) && (
+          <div className="vision-pill rounded-2xl px-4 py-2 flex items-center justify-between gap-3 text-xs">
+            <div className="flex items-center gap-2.5 min-w-0">
+              <span
+                className={`w-2.5 h-2.5 rounded-full shrink-0 ${
+                  ptt.isRecording ? 'bg-spatial-red-fill animate-pulse' : 'bg-spatial-teal'
+                }`}
+              />
+              <span className="font-semibold text-spatial-ink shrink-0">
+                {ptt.isRecording
+                  ? 'Listening (16 kHz)...'
+                  : ptt.isTranscribing
+                  ? 'Transcribing offline...'
+                  : 'Voice Status'}
+              </span>
+              {voiceNotice && (
+                <span className="text-spatial-amber truncate">{voiceNotice}</span>
+              )}
             </div>
-          )}
+            {voiceNotice && (
+              <button type="button" onClick={() => setVoiceNotice(null)} className="text-spatial-muted hover:text-spatial-ink">
+                <X className="w-3.5 h-3.5" />
+              </button>
+            )}
+          </div>
+        )}
+
+        <div className="vision-composer rounded-full px-4 py-2 flex items-center gap-2.5 relative">
           <input
             ref={fileInputRef}
             type="file"
@@ -1268,28 +1224,28 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
             <button
               type="button"
               onClick={() => setHelperMenuOpen((o) => !o)}
-              className="p-2 text-slate-400 hover:text-slate-200 rounded-full hover:bg-white/[0.05] transition-colors shrink-0"
+              className="p-1.5 text-code-muted hover:text-code-ink rounded-full hover:bg-white/10 transition-colors shrink-0"
               title="File, Clipboard, and Discovery Helpers"
             >
               <Paperclip className="w-4 h-4" />
             </button>
 
             {helperMenuOpen && (
-              <div className="absolute left-0 bottom-12 w-56 rounded-xl bg-[#131722] border border-white/[0.1] shadow-2xl p-1.5 z-40 space-y-0.5">
+              <div className="absolute left-0 bottom-12 w-56 rounded-2xl vision-pill p-1.5 z-40 space-y-0.5">
                 <button
                   type="button"
                   onClick={() => void handleExplainSelectedFile()}
-                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/[0.06] flex items-center gap-2.5"
+                  className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
                 >
-                  <FileText className="w-3.5 h-3.5 text-cyan-300" />
+                  <FileText className="w-3.5 h-3.5 text-spatial-teal" />
                   <span>Explain Selected File</span>
                 </button>
                 <button
                   type="button"
                   onClick={() => void handleExplainClipboard()}
-                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/[0.06] flex items-center gap-2.5"
+                  className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
                 >
-                  <Clipboard className="w-3.5 h-3.5 text-violet-300" />
+                  <Clipboard className="w-3.5 h-3.5 text-spatial-teal" />
                   <span>Explain Clipboard</span>
                 </button>
                 <button
@@ -1298,9 +1254,9 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                     setHelperMenuOpen(false);
                     onStartDiscovery();
                   }}
-                  className="w-full text-left px-3 py-2 rounded-lg text-xs text-slate-200 hover:bg-white/[0.06] flex items-center gap-2.5"
+                  className="w-full text-left px-3 py-2 rounded-xl text-xs text-spatial-ink hover:bg-[var(--spatial-soft)] flex items-center gap-2.5"
                 >
-                  <Sparkles className="w-3.5 h-3.5 text-emerald-300" />
+                  <Sparkles className="w-3.5 h-3.5 text-spatial-green" />
                   <span>Start Project Discovery</span>
                 </button>
               </div>
@@ -1321,21 +1277,21 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
                 ? `Stopping ${activeSpec.display_name}...`
                 : isGenerating
                 ? `Generating with ${activeSpec.display_name}...`
-                : 'Ask NEXUS anything...'
+                : 'Ask NEXUS anything... (or press Alt+Shift+V for Voice)'
             }
-            className="flex-1 bg-transparent border-none text-[13.5px] text-slate-100 placeholder:text-slate-500 py-1.5 focus:outline-none resize-none max-h-28 disabled:opacity-50"
+            className="flex-1 bg-transparent border-none text-sm text-code-ink placeholder:text-code-muted py-1.5 focus:outline-none resize-none max-h-28 disabled:opacity-50"
           />
 
           <button
             type="button"
             onClick={ptt.toggleRecording}
             disabled={isBusy || ptt.isTranscribing}
-            className={`w-8 h-8 rounded-full flex items-center justify-center shrink-0 transition-colors ${
+            className={`w-9 h-9 rounded-full flex items-center justify-center shrink-0 transition-colors ${
               ptt.isRecording
-                ? 'bg-red-500/25 border border-red-500/50 text-red-300 animate-pulse'
+                ? 'bg-spatial-red-fill text-white animate-pulse'
                 : ptt.isTranscribing
-                ? 'bg-amber-500/20 text-amber-300'
-                : 'text-slate-400 hover:text-cyan-300 hover:bg-white/[0.05]'
+                ? 'bg-amber-500/25 text-amber-300'
+                : 'bg-white/10 text-code-accent hover:bg-white/20'
             } disabled:opacity-30`}
             title={
               ptt.isRecording
@@ -1353,21 +1309,20 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
               type="button"
               onClick={handleStop}
               disabled={isStopping}
-              className="flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-red-500/20 hover:bg-red-500/30 border border-red-500/30 text-red-300 text-xs font-medium shrink-0 transition-colors"
+              className="w-9 h-9 rounded-full bg-spatial-red-fill text-white hover:opacity-90 flex items-center justify-center shrink-0 transition-opacity"
               title="Stop generation"
             >
-              <Square className="w-3 h-3 fill-current" />
-              <span>{isStopping ? 'Stopping' : 'Stop'}</span>
+              <Square className="w-3.5 h-3.5 fill-current" />
             </button>
           ) : (
             <button
               type="button"
               onClick={() => void handleSend()}
               disabled={!input.trim()}
-              className="w-8 h-8 rounded-full bg-slate-200 text-slate-950 hover:bg-white disabled:opacity-25 flex items-center justify-center shrink-0 transition-all"
+              className="w-9 h-9 rounded-full bg-white text-[#1D1D1F] hover:opacity-90 disabled:opacity-25 flex items-center justify-center shrink-0 transition-opacity"
               title="Send"
             >
-              <ArrowUp className="w-4 h-4 stroke-[2.2]" />
+              <ArrowUp className="w-4 h-4 stroke-[2.4]" />
             </button>
           )}
         </div>

@@ -526,6 +526,25 @@ async def switch_model(req: SwitchModelRequest):
         raise HTTPException(status_code=503, detail=str(e))
 
 
+def _sanitize_chat_history_for_llm(messages: List[Dict[str, str]]) -> List[Dict[str, str]]:
+    """
+    Exclude synthetic NEXUS notice/error turns from prior assistant context so small local
+    models never parrot old '[Notice: ...]' or '[Inference error: ...]' messages on new turns.
+    """
+    filtered: List[Dict[str, str]] = []
+    for m in messages:
+        role = (m.get("role") or "").strip().lower()
+        content = (m.get("content") or "").strip()
+        if role == "assistant" and (
+            content.startswith("[Notice:")
+            or content.startswith("[Inference error:")
+            or content == "[Stopped]"
+        ):
+            continue
+        filtered.append(m)
+    return filtered or messages[-1:]
+
+
 @router.post("/chat")
 async def chat_inference(req: ChatRequest):
     """
@@ -544,7 +563,7 @@ async def chat_inference(req: ChatRequest):
     if not admitted:
         raise HTTPException(status_code=429, detail=reason)
 
-    msgs = [{"role": m.role, "content": m.content} for m in req.messages]
+    msgs = _sanitize_chat_history_for_llm([{"role": m.role, "content": m.content} for m in req.messages])
     try:
         return await provider.generate_response(
             msgs,
@@ -594,7 +613,7 @@ async def stream_chat(req: ChatRequest, request: Request):
             yield f"data: {json.dumps({'error': reason, 'done': True, 'admission_rejected': True})}\n\n"
         return StreamingResponse(_error_stream(), media_type="text/event-stream")
 
-    msgs = [{"role": m.role, "content": m.content} for m in req.messages]
+    msgs = _sanitize_chat_history_for_llm([{"role": m.role, "content": m.content} for m in req.messages])
 
     async def event_generator():
         try:

@@ -177,21 +177,35 @@ class ResourceManager:
             )
 
         if cpu > self.effective_max_cpu:
-            return (
-                False,
-                f"CPU utilization too high ({cpu}% > limit {self.effective_max_cpu}%). "
-                "Inference rejected to preserve system and Antigravity responsiveness."
-            )
+            # Windows GetSystemTimes can report a spurious 100.0% over sub-20ms ticks when
+            # route-decision and stream admission fire back-to-back. Confirm over a short 80ms window.
+            if cpu >= 99.5:
+                time.sleep(0.08)
+                confirmed_cpu = self._get_system_cpu()
+                if confirmed_cpu is not None:
+                    cpu = confirmed_cpu
+            if cpu > self.effective_max_cpu:
+                return (
+                    False,
+                    f"CPU utilization too high ({cpu}% > limit {self.effective_max_cpu}%). "
+                    "Inference rejected to preserve system and Antigravity responsiveness."
+                )
 
         required_ram = self.effective_min_ram
         if min_ram_override_gb is not None:
             required_ram = max(required_ram, float(min_ram_override_gb))
 
         if avail_ram < required_ram:
+            extra_tip = ""
+            if self.effective_min_ram > HARD_MIN_AVAILABLE_RAM_GB + 0.5:
+                extra_tip = (
+                    f" Tip: lower 'Minimum Guaranteed Free RAM Floor' in Settings from "
+                    f"{self.effective_min_ram} GB back to {HARD_MIN_AVAILABLE_RAM_GB} GB."
+                )
             return (
                 False,
                 f"Available RAM too low ({avail_ram} GB < reserve {required_ram} GB). "
-                "Inference rejected to preserve Antigravity & OS priority reserve."
+                f"Inference rejected to preserve Antigravity & OS priority reserve.{extra_tip}"
             )
 
         return True, None

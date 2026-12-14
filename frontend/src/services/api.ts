@@ -1,7 +1,9 @@
 import {
   Project,
+  ProjectAdvisorResponse,
   DiscoverySession,
   DiscoveryQuestion,
+  FileUndoBatch,
   ProjectSpecification,
   MemoryItem,
   MemorySearchResponse,
@@ -19,6 +21,8 @@ import {
   Level2RouteResponse,
   Level2ActionLog,
   CustomAllowlistApp,
+  DesktopInspectResponse,
+  DesktopWindowInfo,
   AIRouteDecision,
   ApprovalScope,
   FreeToolsCatalogResponse,
@@ -304,7 +308,25 @@ export const api = {
         body: JSON.stringify({ name, description, initial_spec: initialSpec })
       }),
     approve: (id: string) =>
-      safeFetch<any>(`${API_BASE}/projects/${id}/approve`, { method: 'POST' })
+      safeFetch<any>(`${API_BASE}/projects/${id}/approve`, { method: 'POST' }),
+    advise: async (payload: {
+      idea: string;
+      answers?: Record<string, string>;
+      follow_up_question?: string;
+      constraints?: string;
+      model_name?: string;
+      use_ai?: boolean;
+    }): Promise<ProjectAdvisorResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/projects/advise`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
   },
 
   ai: {
@@ -684,6 +706,47 @@ export const api = {
       });
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return await res.json();
+    },
+    undoBatches: (limit: number = 20): Promise<FileUndoBatch[]> =>
+      safeFetch<FileUndoBatch[]>(`${API_BASE}/actions/undo/batches?limit=${limit}`, undefined, []),
+    undoBatch: async (batchId: string): Promise<{ undone: boolean; restored_count: number; reply: string }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/actions/undo/${encodeURIComponent(batchId)}`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    desktopWindows: (limit: number = 25): Promise<DesktopWindowInfo[]> =>
+      safeFetch<DesktopWindowInfo[]>(`${API_BASE}/actions/desktop/windows?limit=${limit}`, undefined, []),
+    desktopInspect: async (hwnd: number): Promise<DesktopInspectResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/actions/desktop/inspect`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ hwnd })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    desktopStage: async (payload: {
+      hwnd: number;
+      action: 'focus_window' | 'invoke_control' | 'set_control_text';
+      control_name?: string;
+      text?: string;
+    }) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/actions/desktop/stage`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
     }
   },
 

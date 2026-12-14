@@ -143,7 +143,7 @@ async function createMainWindow(): Promise<void> {
     height: 820,
     minWidth: 960,
     minHeight: 620,
-    backgroundColor: '#0B0D12',
+    backgroundColor: '#E4E2DD',
     frame: true,
     titleBarStyle: 'default',
     autoHideMenuBar: true,

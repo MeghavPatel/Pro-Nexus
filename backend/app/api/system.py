@@ -38,7 +38,7 @@ def health_check():
     return {
         "status": "healthy",
         "service": "NEXUS Core Backend",
-        "version": "1.1.0",
+        "version": "1.5.0",
     }
 
 

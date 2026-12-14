@@ -17,6 +17,7 @@ import sys
 import tempfile
 import threading
 import time
+import wave
 from typing import Any, Dict, List, Optional, Tuple
 
 from app.db.database import get_setting, set_setting
@@ -182,6 +183,7 @@ class VoiceService:
         has_faster_whisper = _module_available("faster_whisper")
         has_kokoro = _module_available("kokoro_onnx")
         has_piper = _module_available("piper")
+        has_win32_sapi = _module_available("win32com.client")
         has_pyttsx3 = _module_available("pyttsx3")
         has_sounddevice = _module_available("sounddevice")
 
@@ -194,6 +196,8 @@ class VoiceService:
             tts_available.append("kokoro-onnx")
         if has_piper:
             tts_available.append("piper")
+        if has_win32_sapi:
+            tts_available.append("pywin32-sapi5")
         if has_pyttsx3:
             tts_available.append("pyttsx3-sapi5")
 
@@ -250,6 +254,38 @@ class VoiceService:
         self._whisper_model_name = model_name
         return model
 
+    @staticmethod
+    def _decode_wav_to_float32_16k(audio_path: str):
+        """Decode WAV natively via stdlib wave + numpy to bypass PyAV version quirks."""
+        import numpy as np  # type: ignore
+
+        with wave.open(audio_path, "rb") as wf:
+            nchannels = wf.getnchannels()
+            sampwidth = wf.getsampwidth()
+            framerate = wf.getframerate()
+            raw = wf.readframes(wf.getnframes())
+
+        if sampwidth == 1:
+            pcm = (np.frombuffer(raw, dtype=np.uint8).astype(np.float32) - 128.0) / 128.0
+        elif sampwidth == 2:
+            pcm = np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32768.0
+        elif sampwidth == 4:
+            pcm = np.frombuffer(raw, dtype=np.int32).astype(np.float32) / 2147483648.0
+        else:
+            raise VoiceValidationError(f"Unsupported WAV sample width: {sampwidth} bytes.")
+
+        if nchannels > 1:
+            pcm = pcm.reshape(-1, nchannels).mean(axis=1)
+
+        if framerate != 16000 and framerate > 0 and pcm.size > 0:
+            duration = pcm.size / float(framerate)
+            target_len = max(1, int(round(duration * 16000)))
+            x_old = np.linspace(0.0, 1.0, num=pcm.size, endpoint=False)
+            x_new = np.linspace(0.0, 1.0, num=target_len, endpoint=False)
+            pcm = np.interp(x_new, x_old, pcm).astype(np.float32)
+
+        return pcm.astype(np.float32)
+
     def _run_faster_whisper_sync(
         self, audio_path: str, language: Optional[str]
     ) -> Tuple[str, str]:
@@ -257,7 +293,12 @@ class VoiceService:
         kwargs: Dict[str, Any] = {"vad_filter": True}
         if language:
             kwargs["language"] = language
-        segments, info = model.transcribe(audio_path, **kwargs)
+
+        audio_input: Any = audio_path
+        if audio_path.lower().endswith(".wav"):
+            audio_input = self._decode_wav_to_float32_16k(audio_path)
+
+        segments, info = model.transcribe(audio_input, **kwargs)
         text = " ".join((getattr(seg, "text", "") or "").strip() for seg in segments).strip()
         detected_lang = getattr(info, "language", None) or language or "auto"
         return text, str(detected_lang)
@@ -326,17 +367,28 @@ class VoiceService:
 
     def _spawn_sapi5_tts(self, text: str, rate: int) -> subprocess.Popen:
         """
-        Launch isolated short-lived local pyttsx3/SAPI5 worker without shell=True.
+        Launch isolated short-lived local Windows SAPI5 worker without shell=True.
+        Prefers pywin32 COM Dispatch (zero comtypes/gen writes) with pyttsx3 fallback.
         Passes text via stdin so untrusted strings never touch command arguments.
         Termination gives instant (<20 ms) barge-in cancellation with zero COM deadlocks.
         """
+        sapi_rate = max(-10, min(10, int(round((int(rate) - 185) / 12.0))))
         script = (
-            "import sys, pyttsx3\n"
+            "import sys\n"
             "text = sys.stdin.read()\n"
-            "engine = pyttsx3.init('sapi5')\n"
-            f"engine.setProperty('rate', {int(rate)})\n"
-            "engine.say(text)\n"
-            "engine.runAndWait()\n"
+            "try:\n"
+            "    import win32com.client\n"
+            "    sp = win32com.client.Dispatch('SAPI.SpVoice')\n"
+            f"    sp.Rate = {sapi_rate}\n"
+            "    sp.Speak(text)\n"
+            "except Exception:\n"
+            "    import comtypes.client\n"
+            "    comtypes.client.gen_dir = None\n"
+            "    import pyttsx3\n"
+            "    engine = pyttsx3.init('sapi5')\n"
+            f"    engine.setProperty('rate', {int(rate)})\n"
+            "    engine.say(text)\n"
+            "    engine.runAndWait()\n"
         )
         creationflags = getattr(subprocess, "CREATE_NO_WINDOW", 0)
         proc = subprocess.Popen(
@@ -360,8 +412,11 @@ class VoiceService:
             return "kokoro-onnx"
         if pref == "piper" and "piper" in engines:
             return "piper"
-        if pref == "sapi5" and "pyttsx3-sapi5" in engines:
-            return "pyttsx3-sapi5"
+        if pref == "sapi5":
+            if "pywin32-sapi5" in engines:
+                return "pywin32-sapi5"
+            if "pyttsx3-sapi5" in engines:
+                return "pyttsx3-sapi5"
         return engines[0]
 
     def stop_speaking(self) -> bool:

@@ -268,6 +268,40 @@ class TestVoiceAPI(unittest.TestCase):
             self.assertTrue(poll_state["done"])
             self.assertFalse(svc._is_speaking)
 
+    def test_07_decode_wav_resampling_and_win32_sapi5_detection(self):
+        import tempfile
+        import wave
+        import numpy as np
+
+        svc = VoiceService.get_instance()
+        status = svc.detect_engines()
+        self.assertTrue(status["stt"]["ready"])
+        self.assertIn("faster-whisper", status["stt"]["installed_engines"])
+        self.assertTrue(status["tts"]["ready"])
+        self.assertIn("pywin32-sapi5", status["tts"]["installed_engines"])
+
+        # Create a temporary 48kHz stereo WAV clip (0.25s = 12000 frames) and verify resampling to 16kHz mono float32 (4000 samples)
+        with tempfile.NamedTemporaryFile(delete=False, suffix=".wav") as tmp:
+            tmp_path = tmp.name
+        try:
+            samples = np.zeros((12000, 2), dtype=np.int16)
+            samples[:, 0] = 8192
+            samples[:, 1] = 8192
+            with wave.open(tmp_path, "wb") as wf:
+                wf.setnchannels(2)
+                wf.setsampwidth(2)
+                wf.setframerate(48000)
+                wf.writeframes(samples.tobytes())
+
+            pcm = VoiceService._decode_wav_to_float32_16k(tmp_path)
+            self.assertEqual(pcm.dtype, np.float32)
+            self.assertEqual(pcm.ndim, 1)
+            self.assertEqual(len(pcm), 4000)
+            self.assertAlmostEqual(float(pcm[100]), 0.25, places=3)
+        finally:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+
 
 if __name__ == "__main__":
     unittest.main()

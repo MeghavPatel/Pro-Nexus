@@ -207,11 +207,11 @@ async def _format_intent_answer(
     status = await factory.get_status()
     m = resource_mgr.sample_metrics()
     reply = (
-        f"NEXUS v1.1 (1.1.0) — Local-First Personal AI Operating Workspace on Windows (127.0.0.1 loopback only).\n"
+        f"NEXUS v1.5 (1.5.0) — Local-First Personal AI Operating Workspace on Windows (127.0.0.1 loopback only).\n"
         f"Engine: {status.get('active_display_name')} · "
         f"Headroom: {m.get('ram_available_gb', '?')} GB RAM free, CPU {m.get('cpu_percent', '?')}%."
     )
-    return {"reply": reply, "data": {"version": "1.1.0", "status": status}}
+    return {"reply": reply, "data": {"version": "1.5.0", "status": status}}
 
 
 async def route_self_knowledge(

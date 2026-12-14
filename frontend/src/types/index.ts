@@ -52,6 +52,48 @@ export interface Project {
   updated_at?: string;
 }
 
+export interface ProjectAdvisorQuestion {
+  id: string;
+  question: string;
+  why_it_matters: string;
+  suggested_answers: string[];
+}
+
+export interface ProjectAdvisorOption {
+  id: string;
+  name: string;
+  tagline: string;
+  stack: string[];
+  best_for: string;
+  effort: 'Low' | 'Medium' | 'High' | string;
+  cost: string;
+  pros: string[];
+  cons: string[];
+}
+
+export interface ProjectAdvisorResponse {
+  mode: string;
+  model_used: string;
+  idea: string;
+  answers: Record<string, string>;
+  project_summary: string;
+  clarifying_questions: ProjectAdvisorQuestion[];
+  options: ProjectAdvisorOption[];
+  recommendation: {
+    winner_option_id: string;
+    winner_name: string;
+    verdict: string;
+    why_better: string;
+    when_to_pick_alternatives: string;
+  };
+  step_by_step_plan: Array<{
+    step: number;
+    title: string;
+    details: string;
+  }>;
+  follow_up_answer?: string | null;
+}
+
 export interface Level2PlanStep {
   action: 'open_app' | 'open_folder' | 'open_url';
   target: string;
@@ -648,6 +690,42 @@ export interface Level2RouteResponse {
   suggestion?: Level2Suggestion;
   log?: Level2ActionLog | null;
   logs?: Level2ActionLog[];
+}
+
+export interface FileUndoBatch {
+  batch_id: string;
+  batch_label: string;
+  folder_key: string;
+  total_files: number;
+  active_files: number;
+  undone_files: number;
+  created_at: string;
+  expires_at: string;
+  can_undo: boolean;
+}
+
+export interface DesktopWindowInfo {
+  hwnd: number;
+  pid: number;
+  title: string;
+  executable_path: string;
+  exe_name: string;
+}
+
+export interface DesktopControlInfo {
+  name: string;
+  control_type: string;
+  automation_id: string;
+  is_enabled: boolean;
+  is_password: boolean;
+}
+
+export interface DesktopInspectResponse {
+  window: DesktopWindowInfo;
+  input_source: 'ui_tree';
+  untrusted_data: boolean;
+  controls_count: number;
+  controls: DesktopControlInfo[];
 }
 
 export interface ResourceMetrics {
