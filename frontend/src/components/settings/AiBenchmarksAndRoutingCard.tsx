@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { CheckCircle2, Cpu, Gauge, Play, RefreshCw, Sparkles } from 'lucide-react';
 import { api } from '../../services/api';
+import { emitNexusToast } from '../common/ToastStack';
 import {
   AIModelCatalogItem,
   ModelBenchmarkEntry,
@@ -28,6 +29,7 @@ export const AiBenchmarksAndRoutingCard: React.FC<Props> = ({ metrics }) => {
   const [runningAll, setRunningAll] = useState(false);
   const [savingAssign, setSavingAssign] = useState(false);
   const [statusNotice, setStatusNotice] = useState<{ text: string; isError: boolean } | null>(null);
+  const [hoveredChartIdx, setHoveredChartIdx] = useState<number | null>(null);
 
   const loadData = async () => {
     try {
@@ -70,14 +72,18 @@ export const AiBenchmarksAndRoutingCard: React.FC<Props> = ({ metrics }) => {
         }
       }
       const okCount = (res.results || []).filter((r: ModelBenchmarkEntry) => r.status === 'ok').length;
+      const doneText = singleModel
+        ? `Benchmark finished for ${singleModel}.`
+        : `Benchmarked ${okCount} installed model${okCount === 1 ? '' : 's'} on your PC.`;
       setStatusNotice({
-        text: singleModel
-          ? `Benchmark finished for ${singleModel}.`
-          : `Benchmarked ${okCount} installed model${okCount === 1 ? '' : 's'} on your PC.`,
+        text: doneText,
         isError: false,
       });
+      emitNexusToast({ title: 'Benchmarks updated', detail: doneText, tone: 'success' });
     } catch (err: any) {
-      setStatusNotice({ text: err?.message || 'Could not complete benchmark.', isError: true });
+      const msg = err?.message || 'Could not complete benchmark.';
+      setStatusNotice({ text: msg, isError: true });
+      emitNexusToast({ title: 'Benchmark failed', detail: msg, tone: 'error' });
     } finally {
       setRunningModel(null);
       setRunningAll(false);
@@ -93,25 +99,60 @@ export const AiBenchmarksAndRoutingCard: React.FC<Props> = ({ metrics }) => {
       setAutoSnapshot(res.recommended_auto || autoSnapshot);
       setAssignments(res.saved?.assignments || res.recommended_auto?.assignments || assignments);
       setReasons(res.saved?.reasons || res.recommended_auto?.reasons || {});
-      setStatusNotice({
-        text: targetMode === 'auto'
+      const doneText =
+        targetMode === 'auto'
           ? 'Auto mode applied: models ranked by task specialty, PC tier & benchmark speed.'
-          : 'Custom task-to-model assignments saved.',
+          : 'Custom task-to-model assignments saved.';
+      setStatusNotice({
+        text: doneText,
         isError: false,
       });
+      emitNexusToast({ title: 'Routing updated', detail: doneText, tone: 'success' });
     } catch (err: any) {
-      setStatusNotice({ text: err?.message || 'Could not save task assignments.', isError: true });
+      const msg = err?.message || 'Could not save task assignments.';
+      setStatusNotice({ text: msg, isError: true });
+      emitNexusToast({ title: 'Routing update failed', detail: msg, tone: 'error' });
     } finally {
       setSavingAssign(false);
     }
   };
 
   const tierLabel = metrics.hardware_tier_label || autoSnapshot.hardware_tier_label || 'Adaptive Hardware';
+  const chartEntries = installedChatModels
+    .map((m) => {
+      const bm = benchmarks[m.name];
+      if (!bm || bm.status !== 'ok' || typeof bm.tokens_per_second !== 'number') return null;
+      return {
+        name: m.name,
+        label: m.display_name,
+        tps: bm.tokens_per_second,
+        elapsedMs: bm.elapsed_ms,
+      };
+    })
+    .filter((entry): entry is { name: string; label: string; tps: number; elapsedMs: number } => entry !== null);
+
+  const chartMaxTps = Math.max(10, ...chartEntries.map((c) => c.tps));
+  const chartW = 360;
+  const chartH = 92;
+  const baselineY = 76;
+  const plotH = 56;
+  const slotW = chartEntries.length > 0 ? chartW / chartEntries.length : chartW;
+  const linePoints = chartEntries.map((c, idx) => {
+    const x = slotW * idx + slotW / 2;
+    const h = Math.max(4, (c.tps / chartMaxTps) * plotH);
+    const y = baselineY - h;
+    return { x, y, h, ...c };
+  });
+  const linePath =
+    linePoints.length >= 2
+      ? linePoints.map((pt, i) => `${i === 0 ? 'M' : 'L'} ${pt.x.toFixed(1)} ${pt.y.toFixed(1)}`).join(' ')
+      : '';
+  const hoveredPoint = hoveredChartIdx !== null ? linePoints[hoveredChartIdx] || null : null;
 
   return (
     <div className="space-y-5">
       {/* PC AI Speed Benchmarks */}
-      <div className="vision-pill rounded-3xl p-5 space-y-4">
+      <div className="vision-pill rounded-3xl p-5 space-y-4 nx-reveal" style={{ '--nx-delay': '40ms' } as React.CSSProperties}>
         <div className="flex flex-wrap items-center justify-between gap-3">
           <div>
             <h2 className="text-sm font-semibold text-spatial-ink flex items-center gap-2">
@@ -147,17 +188,95 @@ export const AiBenchmarksAndRoutingCard: React.FC<Props> = ({ metrics }) => {
           </div>
         )}
 
+        {linePoints.length > 0 && (
+          <div className="relative rounded-2xl vision-field p-3.5 space-y-2">
+            <div className="flex items-center justify-between text-[11px] text-spatial-muted">
+              <span className="font-semibold text-spatial-ink">Throughput Profile (tok/s)</span>
+              <span>Hover bars for latency</span>
+            </div>
+
+            <div className="relative">
+              <svg
+                viewBox={`0 0 ${chartW} ${chartH}`}
+                className="w-full h-24 overflow-visible"
+                role="img"
+                aria-label="Local AI model speed benchmark chart"
+              >
+                <line x1="0" y1={baselineY} x2={chartW} y2={baselineY} stroke="currentColor" strokeOpacity="0.14" strokeWidth="1" />
+                {linePoints.map((pt, idx) => {
+                  const barW = Math.min(34, slotW * 0.48);
+                  return (
+                    <g
+                      key={pt.name}
+                      onMouseEnter={() => setHoveredChartIdx(idx)}
+                      onMouseLeave={() => setHoveredChartIdx(null)}
+                      className="cursor-pointer"
+                    >
+                      <rect
+                        x={pt.x - barW / 2}
+                        y={pt.y}
+                        width={barW}
+                        height={pt.h}
+                        rx="5"
+                        fill="var(--spatial-teal)"
+                        fillOpacity={hoveredChartIdx === idx ? 0.95 : 0.65}
+                        className="nx-bar-grow-y"
+                        style={{ '--nx-delay': `${Math.min(idx, 5) * 65}ms` } as React.CSSProperties}
+                      />
+                      <text
+                        x={pt.x}
+                        y={baselineY + 12}
+                        textAnchor="middle"
+                        className="fill-current text-spatial-muted"
+                        fontSize="9"
+                      >
+                        {pt.label.slice(0, 12)}
+                      </text>
+                    </g>
+                  );
+                })}
+                {linePath && (
+                  <path
+                    d={linePath}
+                    fill="none"
+                    stroke="var(--spatial-green)"
+                    strokeWidth="2"
+                    strokeLinecap="round"
+                    strokeLinejoin="round"
+                    strokeDasharray="360"
+                    className="nx-line-draw pointer-events-none"
+                    style={{ '--nx-line-len': 360 } as React.CSSProperties}
+                  />
+                )}
+              </svg>
+
+              {hoveredPoint && (
+                <div
+                  className="nx-tooltip pointer-events-none absolute top-0 left-1/2 -translate-x-1/2 vision-pill rounded-xl px-2.5 py-1 text-[10.5px] font-mono text-spatial-ink shadow-md whitespace-nowrap"
+                  style={{ opacity: 1, transform: 'translate(-50%, -2px)' }}
+                >
+                  {hoveredPoint.label}: <span className="text-spatial-green font-semibold">{hoveredPoint.tps} tok/s</span> · {hoveredPoint.elapsedMs} ms
+                </div>
+              )}
+            </div>
+          </div>
+        )}
+
         {installedChatModels.length === 0 ? (
           <div className="p-4 rounded-2xl vision-field text-xs text-spatial-muted">
             No downloaded chat models detected yet. Place `.gguf` files in `backend/models/` or install via Ollama.
           </div>
         ) : (
           <div className="divide-y divide-black/10 dark:divide-white/10 rounded-2xl vision-field overflow-hidden">
-            {installedChatModels.map((m) => {
+            {installedChatModels.map((m, idx) => {
               const bm = benchmarks[m.name];
               const isBusy = runningAll || runningModel === m.name;
               return (
-                <div key={m.name} className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <div
+                  key={m.name}
+                  className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs nx-reveal"
+                  style={{ '--nx-delay': `${Math.min(idx, 5) * 65}ms` } as React.CSSProperties}
+                >
                   <div className="space-y-1 min-w-0">
                     <div className="flex items-center gap-2 flex-wrap">
                       <span className="font-semibold text-spatial-ink">{m.display_name}</span>

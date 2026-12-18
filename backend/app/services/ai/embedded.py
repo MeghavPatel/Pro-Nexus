@@ -293,23 +293,16 @@ class EmbeddedLlamaProvider(BaseAIProvider):
         return False
 
     async def detect_hardware(self) -> Dict[str, Any]:
+        from app.services.ai.setup import build_provider_hardware_payload
+
         avail = await self.is_available()
-        return {
-            "has_nvidia_gpu": False,
-            "gpu_name": "Intel(R) UHD Graphics (Integrated)",
-            "vram_gb": 0.0,
-            "cpu_arch": "x86_64",
-            "cpu_cores": 6,
-            "cpu_threads": 8,
-            "recommended_execution_device": "CPU (AVX2-optimized)",
-            "safe_max_model_param_b": "3B",
-            "concurrency_policy": "Single chat model residence only (Never concurrent)",
-            "embedded_available": avail,
-            "embedded_binary": str(self.binary_path) if self.binary_path.is_file() else None,
-            "embedded_endpoint": self.base_url,
-            "provider_type": "embedded",
-            "phase": "embedded-standalone",
-        }
+        return build_provider_hardware_payload(
+            embedded_available=avail,
+            embedded_binary=str(self.binary_path) if self.binary_path.is_file() else None,
+            embedded_endpoint=self.base_url,
+            provider_type="embedded",
+            phase="embedded-standalone",
+        )
 
     async def list_models(self) -> List[Dict[str, Any]]:
         if not self.binary_path.is_file():

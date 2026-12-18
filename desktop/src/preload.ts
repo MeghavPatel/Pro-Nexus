@@ -27,6 +27,8 @@ export interface NexusIPCBridge {
     toggleCompanion: () => void;
     enterMiniMode: () => void;
     enterMainMode: () => void;
+    setGenerationBusy: (busy: boolean) => void;
+    getProcessMemory: () => Promise<{ total_working_set_mb: number; renderer_mb: number; total_private_mb: number; process_count: number }>;
     readClipboardText: () => Promise<string>;
     pickFileAndRead: () => Promise<PickedFileResult | null>;
     pickFolder: () => Promise<string | null>;
@@ -40,6 +42,24 @@ export interface NexusIPCBridge {
     setExpanded: (opts: boolean | { expanded: boolean; width?: number; height?: number }) => void;
     close: () => void;
     reportBackgroundTask: (task: BackgroundTaskPayload) => void;
+    getFloatingState: () => Promise<any>;
+    setFloatingEnabled: (enabled: boolean) => Promise<any>;
+    toggleFloating: () => Promise<any>;
+    showFloating: () => Promise<any>;
+    hideFloating: () => Promise<any>;
+    moveTo: (pos: { x?: number; y?: number; dx?: number; dy?: number }) => Promise<{ x: number; y: number; width: number; height: number }>;
+    setLaunchOnStartup: (launchOnStartup: boolean) => Promise<any>;
+    setFloatingShortcut: (shortcut: string) => Promise<any>;
+    getVisionCapabilities: () => Promise<any>;
+    captureListSources: () => Promise<any>;
+    captureScreen: (req: { mode: 'display' | 'window'; sourceId: string }) => Promise<any>;
+    captureStartRegion: () => Promise<any>;
+    captureConfirm: (captureId: string) => Promise<any>;
+    captureDiscard: (captureId?: string) => Promise<any>;
+  };
+  regionSelect?: {
+    submit: (region: { displayId: string; rx: number; ry: number; rw: number; rh: number }) => Promise<any>;
+    cancel: () => Promise<any>;
   };
 }
 
@@ -54,6 +74,8 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     toggleCompanion: () => ipcRenderer.send('companion:toggle'),
     enterMiniMode: () => ipcRenderer.send('app:enter-mini-mode'),
     enterMainMode: () => ipcRenderer.send('app:enter-main-mode'),
+    setGenerationBusy: (busy: boolean) => ipcRenderer.send('app:set-busy', Boolean(busy)),
+    getProcessMemory: () => ipcRenderer.invoke('system:process-memory'),
     readClipboardText: () => ipcRenderer.invoke('system:read-clipboard'),
     pickFileAndRead: () => ipcRenderer.invoke('dialog:pick-file'),
     pickFolder: () => ipcRenderer.invoke('dialog:pick-folder'),
@@ -88,6 +110,30 @@ contextBridge.exposeInMainWorld('nexusAPI', {
     },
     reportBackgroundTask: (task: BackgroundTaskPayload) => {
       ipcRenderer.send('companion:background-task', task);
-    }
+    },
+    getFloatingState: () => ipcRenderer.invoke('companion:get-state'),
+    setFloatingEnabled: (enabled: boolean) => ipcRenderer.invoke('companion:set-enabled', Boolean(enabled)),
+    toggleFloating: () => ipcRenderer.invoke('companion:toggle-floating'),
+    showFloating: () => ipcRenderer.invoke('companion:show-floating'),
+    hideFloating: () => ipcRenderer.invoke('companion:hide-floating'),
+    moveTo: (pos: { x?: number; y?: number; dx?: number; dy?: number }) => ipcRenderer.invoke('companion:move', pos),
+    setLaunchOnStartup: (launchOnStartup: boolean) =>
+      ipcRenderer.invoke('companion:set-launch-on-startup', Boolean(launchOnStartup)),
+    setFloatingShortcut: (shortcut: string) =>
+      ipcRenderer.invoke('companion:set-shortcut', String(shortcut ?? '')),
+    getVisionCapabilities: () => ipcRenderer.invoke('companion:vision-status'),
+    captureListSources: () => ipcRenderer.invoke('companion:capture-sources'),
+    captureScreen: (req: { mode: 'display' | 'window'; sourceId: string }) =>
+      ipcRenderer.invoke('companion:capture-execute', req),
+    captureStartRegion: () => ipcRenderer.invoke('companion:capture-start-region'),
+    captureConfirm: (captureId: string) =>
+      ipcRenderer.invoke('companion:capture-confirm', { captureId }),
+    captureDiscard: (captureId?: string) =>
+      ipcRenderer.invoke('companion:capture-discard', { captureId }),
+  },
+  regionSelect: {
+    submit: (region: { displayId: string; rx: number; ry: number; rw: number; rh: number }) =>
+      ipcRenderer.invoke('region-select:submit', region),
+    cancel: () => ipcRenderer.invoke('region-select:cancel'),
   }
 });

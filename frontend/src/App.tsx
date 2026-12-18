@@ -9,7 +9,6 @@ import { MemoryManager } from './components/memory/MemoryManager';
 import { ResearchView } from './components/research/ResearchView';
 import { ActionLogView } from './components/actions/ActionLogView';
 import { SettingsView } from './components/settings/SettingsView';
-import { DynamicIsland } from './components/companion/DynamicIsland';
 import { AlertTriangle, Bell, ShieldAlert, X } from 'lucide-react';
 import {
   AIModelCatalogItem,
@@ -23,6 +22,8 @@ import {
 } from './types';
 import { api } from './services/api';
 import { useThemeMode } from './hooks/useThemeMode';
+import { useWindowActive } from './hooks/useWindowActive';
+import { ToastStack, emitNexusToast } from './components/common/ToastStack';
 
 const FALLBACK_CHAT_MODELS: AIModelCatalogItem[] = [
   {
@@ -81,7 +82,7 @@ const FALLBACK_CHAT_MODELS: AIModelCatalogItem[] = [
 ];
 
 export const App: React.FC = () => {
-  const isCompanionMode = window.location.hash === '#companion';
+  const isWindowVisible = useWindowActive();
   const { theme, setTheme, toggleTheme } = useThemeMode();
 
   const [activeTab, setActiveTab] = useState<NavigationTab>('chat');
@@ -152,6 +153,7 @@ export const App: React.FC = () => {
   );
 
   useEffect(() => {
+    if (!isWindowVisible) return;
     let isMounted = true;
     const fetchMetrics = async () => {
       try {
@@ -159,24 +161,22 @@ export const App: React.FC = () => {
         if (isMounted) setMetrics(m);
       } catch (_) {}
     };
-    fetchMetrics();
+    void fetchMetrics();
     const interval = setInterval(fetchMetrics, 5000);
     return () => {
       isMounted = false;
       clearInterval(interval);
     };
-  }, []);
+  }, [isWindowVisible]);
 
   useEffect(() => {
-    if (!isCompanionMode) {
-      void refreshConversations();
-      void refreshMetadata(true);
-    }
-  }, [isCompanionMode, refreshConversations, refreshMetadata]);
+    void refreshConversations();
+    void refreshMetadata(true);
+  }, [refreshConversations, refreshMetadata]);
 
-  // Visible reminder checker (never silent — surfaces active due reminders in workspace banner)
+  // Visible reminder checker (paused when hidden/minimized/mini mode)
   useEffect(() => {
-    if (isCompanionMode) return;
+    if (!isWindowVisible) return;
     let mounted = true;
     const checkDue = async () => {
       try {
@@ -193,7 +193,22 @@ export const App: React.FC = () => {
       mounted = false;
       clearInterval(timer);
     };
-  }, [isCompanionMode]);
+  }, [isWindowVisible]);
+
+  useEffect(() => {
+    window.nexusAPI?.system?.setGenerationBusy?.(isBusy);
+  }, [isBusy]);
+
+  useEffect(() => {
+    const off = window.nexusAPI?.companion?.onStateChange?.((payload) => {
+      if (payload?.type === 'mini_mode_blocked') {
+        setSwitchError(String(payload.reason || 'Finish active generation before entering Mini Mode.'));
+      }
+    });
+    return () => {
+      if (off) off();
+    };
+  }, []);
 
   const handleMarkReminderDone = async (id: string) => {
     try {
@@ -235,6 +250,11 @@ export const App: React.FC = () => {
     const model = pendingConfirmModel;
     setPendingConfirmModel(null);
     await executeModelSwitch(model, true);
+    emitNexusToast({
+      title: `Model ready: ${model.display_name}`,
+      detail: 'Single-model residence switched cleanly.',
+      tone: 'success',
+    });
   };
 
   const handleExit = async () => {
@@ -251,6 +271,10 @@ export const App: React.FC = () => {
   };
 
   const handleEnterMiniMode = () => {
+    if (isBusy) {
+      setSwitchError('Finish or stop active generation before entering Mini Mode.');
+      return;
+    }
     if (window.nexusAPI?.system?.enterMiniMode) {
       window.nexusAPI.system.enterMiniMode();
     } else {
@@ -267,25 +291,6 @@ export const App: React.FC = () => {
       await refreshConversations();
     } catch (_) {}
   };
-
-  // Standalone Mini Dynamic Island window (shown ONLY in Mini Mode / background task)
-  if (isCompanionMode) {
-    return (
-      <div className="w-full h-screen flex items-start justify-center pt-1 bg-transparent">
-        <DynamicIsland
-          onOpenMain={() => {
-            if (window.nexusAPI?.system?.enterMainMode) {
-              window.nexusAPI.system.enterMainMode();
-            } else {
-              window.nexusAPI?.system?.toggleCompanion?.();
-            }
-          }}
-          cpuPercent={metrics.cpu_percent}
-          activeTask={activeTask}
-        />
-      </div>
-    );
-  }
 
   return (
     <div className="w-screen h-screen vision-backdrop p-3.5 sm:p-4 flex flex-col gap-3.5 text-spatial-ink overflow-hidden">
@@ -378,7 +383,8 @@ export const App: React.FC = () => {
         />
 
         <main className="flex-1 h-full min-w-0 vision-glass rounded-3xl overflow-hidden flex flex-col">
-          {activeTab === 'chat' && (
+          <div key={activeTab} className="flex-1 min-h-0 flex flex-col nx-tab-enter">
+            {activeTab === 'chat' && (
             <ConversationWorkspace
               onStartDiscovery={() => setActiveTab('discovery')}
               activeProject={activeProject}
@@ -437,6 +443,7 @@ export const App: React.FC = () => {
               onOpenTab={setActiveTab}
             />
           )}
+          </div>
         </main>
 
         <InfoPanel
@@ -492,6 +499,8 @@ export const App: React.FC = () => {
           </div>
         </div>
       )}
+
+      <ToastStack isWindowVisible={isWindowVisible} />
     </div>
   );
 };

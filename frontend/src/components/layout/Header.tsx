@@ -4,6 +4,7 @@ import {
   CheckCircle2,
   ChevronDown,
   FolderOpen,
+  History,
   Lock,
   Minus,
   Moon,
@@ -73,6 +74,28 @@ export const Header: React.FC<HeaderProps> = ({
   const [showExitConfirm, setShowExitConfirm] = useState(false);
   const [dropdownOpen, setDropdownOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement | null>(null);
+  const navRef = useRef<HTMLElement | null>(null);
+  const tabBtnRefs = useRef<Record<string, HTMLButtonElement | null>>({});
+  const [pillTransform, setPillTransform] = useState<{ x: number; scaleX: number } | null>(null);
+
+  const normalizedNavTab = activeTab === 'discovery' ? 'projects' : activeTab;
+
+  useEffect(() => {
+    const updatePill = () => {
+      const btn = tabBtnRefs.current[normalizedNavTab];
+      const nav = navRef.current;
+      if (!btn || !nav || !btn.offsetWidth) {
+        setPillTransform(null);
+        return;
+      }
+      const x = btn.offsetLeft - 4;
+      const scaleX = btn.offsetWidth / 100;
+      setPillTransform({ x, scaleX });
+    };
+    updatePill();
+    window.addEventListener('resize', updatePill);
+    return () => window.removeEventListener('resize', updatePill);
+  }, [normalizedNavTab]);
 
   useEffect(() => {
     const handleOutside = (e: MouseEvent) => {
@@ -273,22 +296,37 @@ export const Header: React.FC<HeaderProps> = ({
           </div>
         </div>
 
-        {/* Center Floating Segmented Navigation Capsule */}
+        {/* Center Floating Segmented Navigation Capsule (GPU translateX+scaleX active pill) */}
         <nav
+          ref={navRef}
           aria-label="Workspace views"
-          className="vision-pill rounded-full p-1 flex items-center gap-0.5 text-xs font-medium"
+          className="relative vision-pill rounded-full p-1 flex items-center gap-0.5 text-xs font-medium"
         >
+          {pillTransform && (
+            <span
+              aria-hidden="true"
+              className="nx-tab-indicator pointer-events-none absolute top-1 bottom-1 left-1 w-[100px] rounded-full bg-spatial-ink shadow-sm origin-left"
+              style={{
+                transform: `translateX(${pillTransform.x}px) scaleX(${pillTransform.scaleX})`,
+              }}
+            />
+          )}
           {NAV_ITEMS.map((item) => {
             const isActive =
               activeTab === item.id || (item.id === 'projects' && activeTab === 'discovery');
             return (
               <button
                 key={item.id}
+                ref={(el) => {
+                  tabBtnRefs.current[item.id] = el;
+                }}
                 type="button"
                 onClick={() => onSelectTab?.(item.id)}
-                className={`px-3.5 py-1.5 rounded-full transition-all ${
+                className={`relative z-10 px-3.5 py-1.5 rounded-full transition-opacity duration-200 ${
                   isActive
-                    ? 'bg-spatial-ink text-spatial-inv font-semibold shadow-sm'
+                    ? pillTransform
+                      ? 'text-spatial-inv font-semibold'
+                      : 'bg-spatial-ink text-spatial-inv font-semibold shadow-sm'
                     : 'text-spatial-muted hover:text-spatial-ink'
                 }`}
               >
@@ -307,6 +345,21 @@ export const Header: React.FC<HeaderProps> = ({
               <span className="text-spatial-ink hidden md:inline">{metrics.ram_available_gb} GB free</span>
               <span className="w-px h-4 bg-current opacity-15 hidden sm:inline" />
             </>
+          )}
+
+          {onSelectTab && (
+            <button
+              type="button"
+              onClick={() => onSelectTab('actions')}
+              className={`p-1 rounded-full transition-colors ${
+                activeTab === 'actions'
+                  ? 'bg-spatial-ink text-spatial-inv'
+                  : 'text-spatial-muted hover:text-spatial-ink hover:bg-[var(--spatial-soft)]'
+              }`}
+              title="Activity Timeline & Undo"
+            >
+              <History className="w-3.5 h-3.5" />
+            </button>
           )}
 
           {onToggleTheme && (

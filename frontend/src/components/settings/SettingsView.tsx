@@ -18,7 +18,12 @@ import { api } from '../../services/api';
 import { NavigationTab, ResourceMetrics, ResourceLimits } from '../../types';
 import { NexusThemeMode, useThemeMode } from '../../hooks/useThemeMode';
 import { AiBenchmarksAndRoutingCard } from './AiBenchmarksAndRoutingCard';
+import { HardwareSetupCard } from './HardwareSetupCard';
+import { RemoteAccessCard } from './RemoteAccessCard';
+import { SkillsManagerCard } from './SkillsManagerCard';
 import { VoiceSettingsCard } from './VoiceSettingsCard';
+import { EmailNotifierCard } from './EmailNotifierCard';
+import { MiniBlobSettingsCard } from './MiniBlobSettingsCard';
 
 interface SettingsViewProps {
   metrics: ResourceMetrics;
@@ -191,8 +196,17 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
+            {/* Batch 4: Hardware-Aware Setup & Shipped Model Catalog */}
+            <HardwareSetupCard />
+
             {/* Local AI Benchmarks & Task-to-Model Assignment */}
             <AiBenchmarksAndRoutingCard metrics={metrics} />
+
+            {/* Batch 9: Declarative Skills & Manifest Registry */}
+            <SkillsManagerCard />
+
+            {/* Batch 10: Optional Tailscale-Only Remote Access */}
+            <RemoteAccessCard />
           </div>
 
           {/* Right Column: Appearance (Dark/Light Mode) + Voice Intelligence + Configurable Safety Limits */}
@@ -251,8 +265,14 @@ export const SettingsView: React.FC<SettingsViewProps> = ({
               </div>
             </div>
 
+            {/* Phase 1 Batch 3: MINI BLOB Floating Companion Settings & Controls */}
+            <MiniBlobSettingsCard />
+
             {/* Phase 3 Voice Intelligence (Push-to-Talk & Local TTS) */}
             <VoiceSettingsCard />
+
+            {/* Batch 11: Read-Only Local Email Notifier */}
+            <EmailNotifierCard />
 
             {/* Configurable Resource Thresholds */}
             <div className="vision-pill rounded-3xl p-5 space-y-4">

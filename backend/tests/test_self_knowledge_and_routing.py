@@ -323,3 +323,54 @@ class TestSelfKnowledgeAndRouting(unittest.TestCase):
         # Reset isolated limit cleanly back to 2.0 GB
         reset_res = self.client.post("/api/resources/limits", json={"min_ram_gb": 2.0})
         self.assertEqual(reset_res.status_code, 200)
+
+    def test_07_os_disk_gpu_specs_and_about_nexus_without_memory_write(self):
+        from app.db.database import get_db_cursor
+
+        with get_db_cursor() as cursor:
+            before_mem_count = cursor.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+
+        fake_metrics = {
+            "telemetry_available": True,
+            "ram_available_gb": 6.4,
+            "ram_total_gb": 16.0,
+            "ram_used_gb": 9.6,
+            "cpu_percent": 18.0,
+            "status": "normal",
+            "hardware_tier_label": "Balanced (16 GB RAM)",
+        }
+        fake_hw = {"gpu_name": "Intel(R) UHD Graphics (Integrated)"}
+        fake_status = {"active_display_name": "NEXUS Embedded Engine"}
+
+        with patch("app.api.system.resource_mgr.sample_metrics", return_value=fake_metrics), \
+             patch("app.api.system.provider.detect_hardware", new=AsyncMock(return_value=fake_hw)), \
+             patch("app.api.system.factory.get_status", new=AsyncMock(return_value=fake_status)):
+            for query in ("How much disk space is free?", "What OS and GPU do I have?", "What CPU do I have?"):
+                res = self.client.post(
+                    "/api/system/self-query",
+                    json={"message": query, "input_source": "user_typed"},
+                )
+                self.assertEqual(res.status_code, 200)
+                body = res.json()
+                self.assertTrue(body["handled"], f"Expected handled=True for: {query}")
+                self.assertEqual(body["intent"], "system_resources")
+                self.assertIn("OS:", body["reply"])
+                self.assertIn("CPU:", body["reply"])
+                self.assertIn("Disk:", body["reply"])
+                self.assertIn("GPU:", body["reply"])
+                self.assertIn("Intel(R) UHD Graphics", body["reply"])
+
+            about_res = self.client.post(
+                "/api/system/self-query",
+                json={"message": "What kind of software is NEXUS?", "input_source": "user_typed"},
+            )
+            self.assertEqual(about_res.status_code, 200)
+            about_body = about_res.json()
+            self.assertTrue(about_body["handled"])
+            self.assertEqual(about_body["intent"], "about_nexus")
+            self.assertIn("local-first", about_body["reply"].lower())
+            self.assertIn("1.5.0", about_body["reply"])
+
+        with get_db_cursor() as cursor:
+            after_mem_count = cursor.execute("SELECT COUNT(*) FROM memories").fetchone()[0]
+        self.assertEqual(before_mem_count, after_mem_count)

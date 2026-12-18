@@ -20,6 +20,11 @@ from app.services.ai.benchmarks import (
     run_local_model_benchmarks,
     save_task_assignments,
 )
+from app.services.ai.setup import (
+    get_hardware_setup_status,
+    pull_and_benchmark_catalog_model,
+    set_setup_dismissed,
+)
 from app.services.ai.registry import (
     ConfirmationRequiredError,
     MODEL_REGISTRY,
@@ -28,6 +33,7 @@ from app.services.ai.registry import (
     validate_chat_model,
 )
 from app.services.ai.task_router import recommend_model_route
+from app.services.timeline import record_timeline_event
 
 async def _validate_request_model(model_name: Optional[str], is_explicit_confirmation: bool = False) -> ModelSpec:
     target = (model_name or "").strip()
@@ -99,6 +105,22 @@ class BenchmarkRunRequest(BaseModel):
 class TaskAssignmentsRequest(BaseModel):
     mode: str = "auto"  # "auto" | "manual"
     assignments: Optional[Dict[str, str]] = None
+
+
+class SetupDismissRequest(BaseModel):
+    dismissed: bool = True
+
+
+class SetupPullRequest(BaseModel):
+    model_tag: str
+    confirm_license: bool = False
+    run_benchmark: bool = True
+    input_source: str = "unknown"
+
+
+class IdleUnloadRequest(BaseModel):
+    idle_seconds: int = 300
+    reason: str = "mini_mode_idle"
 
 
 class DynamicAIProviderProxy(BaseAIProvider):
@@ -477,6 +499,44 @@ async def update_task_assignments(req: TaskAssignmentsRequest):
     return {"saved": saved, "recommended_auto": auto_plan, "task_definitions": TASK_DEFINITIONS}
 
 
+@router.get("/setup/status")
+async def get_setup_status():
+    """Return live host hardware profile, shipped model catalog with licenses, and fit recommendations."""
+    return await get_hardware_setup_status(provider, resource_mgr=resource_mgr)
+
+
+@router.post("/setup/dismiss")
+def dismiss_setup(req: SetupDismissRequest):
+    """Persist whether the first-run hardware setup banner has been dismissed."""
+    return {"setup_dismissed": set_setup_dismissed(bool(req.dismissed))}
+
+
+@router.post("/setup/pull")
+async def setup_pull_model(req: SetupPullRequest):
+    """
+    Pull a model from the shipped catalog via local Ollama ONLY after license confirmation
+    and explicit UI user action, then run an on-demand local benchmark if requested.
+    """
+    try:
+        return await pull_and_benchmark_catalog_model(
+            model_tag=req.model_tag,
+            confirm_license=req.confirm_license,
+            input_source=req.input_source,
+            run_benchmark=req.run_benchmark,
+            provider=provider,
+            factory=factory,
+            resource_mgr=resource_mgr,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except ConnectionError as exc:
+        raise HTTPException(status_code=503, detail=str(exc))
+    except RuntimeError as exc:
+        raise HTTPException(status_code=409, detail=str(exc))
+    except TimeoutError as exc:
+        raise HTTPException(status_code=504, detail=str(exc))
+
+
 @router.get("/running-unowned")
 async def list_running_unowned():
     """Inspects running models in Ollama /api/ps without claiming ownership or unloading."""
@@ -698,3 +758,43 @@ async def unload_model(req: LoadModelRequest):
         return {"status": "unloaded" if success else "failed", "model": req.model_name}
     finally:
         factory.coordinator.release()
+
+
+@router.post("/unload-idle")
+async def unload_idle_models(req: IdleUnloadRequest):
+    """
+    Safely unload any NEXUS-managed resident model after idle timeout (e.g. in Mini Mode).
+    Never interrupts active generation and never touches external unowned models.
+    """
+    if factory.coordinator.is_locked:
+        return {"unloaded": False, "skipped_reason": "generation_active"}
+
+    unloaded_model: Optional[str] = None
+    ollama = factory.ollama_provider
+    embedded = factory.embedded_provider
+
+    if getattr(ollama, "_nexus_managed_model", None):
+        target = str(ollama._nexus_managed_model)
+        if await ollama.unload_model(target):
+            unloaded_model = target
+    elif embedded.loaded_model is not None:
+        target = str(embedded.loaded_model)
+        await embedded.shutdown()
+        unloaded_model = target
+
+    if not unloaded_model:
+        return {"unloaded": False, "skipped_reason": "no_nexus_managed_model"}
+
+    record_timeline_event(
+        event_type="model_lifecycle",
+        action="idle_unload",
+        target=unloaded_model,
+        result=f"Unloaded after {max(0, int(req.idle_seconds))}s idle ({req.reason[:40]})",
+        undoable=False,
+    )
+    return {
+        "unloaded": True,
+        "model": unloaded_model,
+        "reason": req.reason,
+        "idle_seconds": max(0, int(req.idle_seconds)),
+    }

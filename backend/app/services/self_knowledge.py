@@ -12,12 +12,19 @@ Security & Trust Invariants:
   intent classification validated via Pydantic schema, failing closed to normal chat.
 """
 import json
+import os
+import platform
 import re
+import shutil
+from pathlib import Path
 from typing import Any, Dict, List, Literal, Optional
 from pydantic import BaseModel
 
-from app.services.actions import list_action_logs
+from app.core.config import BASE_DIR
 from app.services.resource_mgr import ResourceManager
+from app.services.timeline import list_timeline_events
+
+_ABOUT_FILE_PATH = BASE_DIR.parent / "docs" / "ABOUT_NEXUS.md"
 
 _ENGINE_OR_MODEL_RE = re.compile(
     r"\b(?:what|which|show|check|list|tell\s+me)\b.*\b(?:"
@@ -29,10 +36,12 @@ _ENGINE_OR_MODEL_RE = re.compile(
 )
 
 _RESOURCES_RE = re.compile(
-    r"(?:\bhow\s+much\s+(?:free\s+|available\s+)?(?:ram|memory)\b|"
-    r"\b(?:free|available|remaining|left)\s+(?:ram|memory)\b|"
-    r"\b(?:ram|memory|cpu)\s+(?:headroom|usage|utilization|free|available|status)\b|"
-    r"\b(?:check|show)\s+(?:my\s+)?(?:cpu|ram|memory|system\s+resources|headroom)\b)",
+    r"(?:\bhow\s+much\s+(?:free\s+|available\s+)?(?:ram|memory|disk\s+space|storage(?:\s+space)?)\b|"
+    r"\b(?:free|available|remaining|left)\s+(?:ram|memory|disk\s+space|storage(?:\s+space)?)\b|"
+    r"\b(?:ram|memory|cpu|disk|storage)\s+(?:headroom|usage|utilization|free|available|status)\b|"
+    r"\b(?:check|show)\s+(?:my\s+)?(?:cpu|ram|memory|disk(?:\s+space)?|storage|gpu|os(?:\s+version)?|pc\s+specs|system\s+resources|headroom)\b|"
+    r"\b(?:what|which|show|check|tell\s+me)\b.*\b(?:os\s+version|windows\s+version|operating\s+system|cpu\s+(?:model|name|cores)|processor|gpu|graphics\s+card|disk\s+space|pc\s+specs|hardware\s+specs)\b|"
+    r"\bwhat\s+(?:os|cpu|gpu|processor)\s+(?:do\s+i\s+have|is\s+(?:on\s+)?(?:this|my)\s+(?:pc|laptop|machine))\b)",
     re.IGNORECASE,
 )
 
@@ -44,12 +53,14 @@ _LIMITS_RE = re.compile(
 )
 
 _RECENT_ACTIONS_RE = re.compile(
-    r"\b(?:recent\s+actions|action\s+log|what\s+did\s+(?:you|nexus)\s+(?:just\s+)?(?:open|run|do)|show\s+actions)\b",
+    r"\b(?:recent\s+actions|action\s+log|activity\s+timeline|what\s+did\s+(?:you|nexus)\s+(?:just\s+)?(?:open|run|do)|show\s+(?:actions|timeline))\b",
     re.IGNORECASE,
 )
 
 _ABOUT_NEXUS_RE = re.compile(
-    r"(?:^\s*what\s+is\s+nexus\b|\bnexus\s+version\b|\babout\s+nexus\b|\bcapabilities\s+are\s+active\b)",
+    r"(?:^\s*what\s+is\s+nexus\b|\bwhat\s+kind\s+of\s+(?:software|app|program|assistant)\s+is\s+nexus\b|"
+    r"\bwhat\s+does\s+nexus\s+do\b|\btell\s+me\s+about\s+nexus\b|"
+    r"\bnexus\s+version\b|\babout\s+nexus\b|\bcapabilities\s+are\s+active\b)",
     re.IGNORECASE,
 )
 
@@ -137,6 +148,65 @@ async def _propose_stage_b_intent(message: str, factory: Any, provider: Any) -> 
     return _validate_stage_b_intent(res.get("reply", ""))
 
 
+def _read_cpu_brand() -> str:
+    if os.name == "nt":
+        try:
+            import winreg
+
+            with winreg.OpenKey(
+                winreg.HKEY_LOCAL_MACHINE,
+                r"HARDWARE\DESCRIPTION\System\CentralProcessor\0",
+            ) as key:
+                name, _ = winreg.QueryValueEx(key, "ProcessorNameString")
+                if name and str(name).strip():
+                    return " ".join(str(name).strip().split())
+        except Exception:
+            pass
+    proc = (platform.processor() or "").strip()
+    return proc or f"{platform.machine()} CPU"
+
+
+def _collect_ephemeral_host_specs(provider: Any = None) -> Dict[str, Any]:
+    """Read live OS, CPU, Disk, and GPU info on-demand (never persisted to memory)."""
+    os_ver = f"{platform.system()} {platform.release()} (Build {platform.version()})"
+    cpu_name = _read_cpu_brand()
+    cpu_threads = os.cpu_count() or 1
+
+    disk_root = Path(BASE_DIR.anchor or str(BASE_DIR))
+    disk_free_gb: Optional[float] = None
+    disk_total_gb: Optional[float] = None
+    try:
+        usage = shutil.disk_usage(str(disk_root))
+        disk_free_gb = round(usage.free / (1024 ** 3), 1)
+        disk_total_gb = round(usage.total / (1024 ** 3), 1)
+    except Exception:
+        pass
+
+    return {
+        "os_version": os_ver,
+        "cpu_name": cpu_name,
+        "cpu_threads": cpu_threads,
+        "disk_drive": str(disk_root),
+        "disk_free_gb": disk_free_gb,
+        "disk_total_gb": disk_total_gb,
+    }
+
+
+def _read_about_nexus_text() -> str:
+    try:
+        if _ABOUT_FILE_PATH.is_file():
+            raw = _ABOUT_FILE_PATH.read_text(encoding="utf-8").strip()
+            lines = [ln.lstrip("# ").strip() for ln in raw.splitlines() if ln.strip()]
+            if lines:
+                return "\n".join(lines)
+    except Exception:
+        pass
+    return (
+        "NEXUS is a local-first personal AI desktop workspace for Windows laptops "
+        "(127.0.0.1 loopback only, allowlisted OS actions, permissioned web research, and hardware guardrails)."
+    )
+
+
 async def _format_intent_answer(
     intent: str,
     factory: Any,
@@ -168,18 +238,41 @@ async def _format_intent_answer(
 
     if intent == "system_resources":
         m = resource_mgr.sample_metrics()
+        specs = _collect_ephemeral_host_specs(provider)
+        gpu_name = "Integrated / Standard GPU"
+        try:
+            hw = await provider.detect_hardware()
+            if isinstance(hw, dict) and hw.get("gpu_name"):
+                gpu_name = str(hw["gpu_name"])
+        except Exception:
+            pass
+        specs["gpu_name"] = gpu_name
+
         if not m.get("telemetry_available"):
             return {
-                "reply": "System telemetry is currently unavailable from Windows kernel metrics.",
-                "data": m,
+                "reply": (
+                    f"OS: {specs['os_version']}\n"
+                    f"CPU: {specs['cpu_name']} ({specs['cpu_threads']} threads)\n"
+                    f"GPU: {gpu_name}\n"
+                    "System RAM/CPU load telemetry is currently unavailable from Windows kernel metrics."
+                ),
+                "data": {**m, **specs},
             }
-        reply = (
-            f"Free RAM: {m.get('ram_available_gb')} GB available out of {m.get('ram_total_gb')} GB total "
-            f"({m.get('ram_used_gb')} GB used)\n"
-            f"CPU Usage: {m.get('cpu_percent')}% · Status: {m.get('status')} · "
-            f"Tier: {m.get('hardware_tier_label', m.get('hardware_tier', 'balanced'))}"
+
+        disk_line = (
+            f"{specs['disk_free_gb']} GB free of {specs['disk_total_gb']} GB ({specs['disk_drive']})"
+            if specs["disk_free_gb"] is not None
+            else "Unavailable"
         )
-        return {"reply": reply, "data": m}
+        reply = (
+            f"OS: {specs['os_version']}\n"
+            f"CPU: {specs['cpu_name']} ({specs['cpu_threads']} threads) · Live Load: {m.get('cpu_percent')}%\n"
+            f"RAM: {m.get('ram_available_gb')} GB free out of {m.get('ram_total_gb')} GB total ({m.get('ram_used_gb')} GB used)\n"
+            f"Disk: {disk_line}\n"
+            f"GPU: {gpu_name}\n"
+            f"Status: {m.get('status')} · Tier: {m.get('hardware_tier_label', m.get('hardware_tier', 'balanced'))}"
+        )
+        return {"reply": reply, "data": {**m, **specs}}
 
     if intent == "limits":
         reply = (
@@ -197,21 +290,26 @@ async def _format_intent_answer(
         }
 
     if intent == "recent_actions":
-        logs = list_action_logs(limit=5)
-        if not logs:
-            return {"reply": "No Level 2 PC actions have been recorded yet.", "data": {"logs": []}}
-        formatted = [f"- [{row['action']}] {row['target']} -> {row['result']} ({row['created_at']})" for row in logs]
-        return {"reply": "Recent Actions:\n" + "\n".join(formatted), "data": {"logs": logs}}
+        events = list_timeline_events(limit=5)
+        if not events:
+            return {"reply": "No NEXUS actions have been recorded yet.", "data": {"logs": []}}
+        formatted = [
+            f"- [{row['action']}] {row['target']} -> {row['result']} ({row['undo_label']}, {row['created_at']})"
+            for row in events
+        ]
+        return {"reply": "Recent Activity:\n" + "\n".join(formatted), "data": {"logs": events}}
 
     # about_nexus
     status = await factory.get_status()
     m = resource_mgr.sample_metrics()
+    about_txt = _read_about_nexus_text()
     reply = (
-        f"NEXUS v1.5 (1.5.0) — Local-First Personal AI Operating Workspace on Windows (127.0.0.1 loopback only).\n"
-        f"Engine: {status.get('active_display_name')} · "
+        f"NEXUS v1.5.0\n"
+        f"{about_txt}\n"
+        f"Active Engine: {status.get('active_display_name')} · "
         f"Headroom: {m.get('ram_available_gb', '?')} GB RAM free, CPU {m.get('cpu_percent', '?')}%."
     )
-    return {"reply": reply, "data": {"version": "1.5.0", "status": status}}
+    return {"reply": reply, "data": {"version": "1.5.0", "status": status, "about": about_txt}}
 
 
 async def route_self_knowledge(

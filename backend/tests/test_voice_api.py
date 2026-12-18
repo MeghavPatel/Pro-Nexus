@@ -39,6 +39,7 @@ class TestVoiceAPI(unittest.TestCase):
         svc = VoiceService.get_instance()
         svc.stop_speaking()
         svc.update_settings(
+            voice_enabled=True,
             tts_enabled=True,
             speak_main_chat=False,
             stt_model="base",

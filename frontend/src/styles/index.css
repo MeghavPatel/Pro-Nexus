@@ -143,47 +143,152 @@ html.dark .vision-backdrop {
   color: var(--spatial-ink);
 }
 
-/* Spatial Orb animations */
-@keyframes grok-float {
-  0%, 100% {
-    transform: translateY(0px) scale(1);
-  }
-  50% {
-    transform: translateY(-1.5px) scale(1.03);
-  }
+/* Native <select> dropdown readability across Light and Dark Spatial Glass */
+select {
+  color-scheme: light;
 }
 
-@keyframes grok-swirl {
-  0% {
-    transform: rotate(0deg) scale(1);
-  }
-  50% {
-    transform: rotate(180deg) scale(1.08);
-  }
-  100% {
-    transform: rotate(360deg) scale(1);
-  }
+select option,
+select optgroup {
+  background-color: #FFFFFF;
+  color: #1D1D1F;
 }
 
-@keyframes grok-wave {
-  0%, 100% {
-    transform: scaleY(0.45);
-    opacity: 0.55;
+html.dark select {
+  color-scheme: dark;
+}
+
+html.dark select option,
+html.dark select optgroup {
+  background-color: #1B1E26;
+  color: #F5F5F7;
+}
+
+/* CONSISTENT GPU-ONLY MOTION SYSTEM (transform + opacity only, <= 600ms, zero blur animation) */
+@keyframes nx-tab-enter {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
   }
-  50% {
-    transform: scaleY(1);
+  to {
     opacity: 1;
+    transform: translateY(0);
   }
 }
 
-.animate-grok-float {
-  animation: grok-float 4.2s ease-in-out infinite;
+@keyframes nx-slide-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }
 
-.animate-grok-swirl {
-  animation: grok-swirl 2.4s linear infinite;
+@keyframes nx-bar-rise {
+  from {
+    opacity: 0.35;
+    transform: scaleY(0);
+  }
+  to {
+    opacity: 1;
+    transform: scaleY(1);
+  }
 }
 
-.animate-grok-wave {
-  animation: grok-wave 0.85s ease-in-out infinite;
+@keyframes nx-line-draw {
+  from {
+    stroke-dashoffset: var(--nx-line-len, 320);
+  }
+  to {
+    stroke-dashoffset: 0;
+  }
+}
+
+@keyframes nx-toast-in {
+  from {
+    opacity: 0;
+    transform: translateY(12px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes nx-toast-out {
+  from {
+    opacity: 1;
+    transform: translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+}
+
+.nx-tab-enter {
+  animation: nx-tab-enter 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nx-reveal {
+  animation: nx-slide-up 300ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--nx-delay, 0ms);
+}
+
+.nx-tab-indicator {
+  transition: transform 250ms cubic-bezier(0.22, 1, 0.36, 1), opacity 200ms ease-out;
+}
+
+.nx-bar-grow-x {
+  transform-origin: left center;
+  transition: transform 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.nx-bar-grow-y {
+  transform-origin: bottom center;
+  animation: nx-bar-rise 350ms cubic-bezier(0.22, 1, 0.36, 1) both;
+  animation-delay: var(--nx-delay, 0ms);
+}
+
+.nx-line-draw {
+  animation: nx-line-draw 520ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nx-tooltip {
+  transition: opacity 160ms ease-out, transform 160ms ease-out;
+}
+
+.nx-toast-enter {
+  animation: nx-toast-in 250ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.nx-toast-exit {
+  animation: nx-toast-out 240ms cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+html.window-hidden * {
+  animation-play-state: paused !important;
+  transition-duration: 0ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .nx-tab-enter,
+  .nx-reveal,
+  .nx-bar-grow-y,
+  .nx-line-draw,
+  .nx-toast-enter,
+  .nx-toast-exit {
+    animation-duration: 1ms !important;
+    animation-iteration-count: 1 !important;
+    animation-delay: 0ms !important;
+  }
+
+  .nx-tab-indicator,
+  .nx-bar-grow-x,
+  .nx-tooltip {
+    transition-duration: 1ms !important;
+  }
 }

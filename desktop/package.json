@@ -18,6 +18,10 @@
     "files": [
       "dist/**/*",
       "assets/**/*",
+      "companion.html",
+      "companionRenderer.js",
+      "regionSelector.html",
+      "regionSelector.js",
       "package.json"
     ],
     "extraResources": [

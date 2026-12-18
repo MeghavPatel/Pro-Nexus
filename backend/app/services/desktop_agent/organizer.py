@@ -20,6 +20,13 @@ from typing import Any, Dict, List, Optional, Tuple
 import uuid
 
 from app.db.database import get_db_cursor
+from app.services.desktop_agent.finder import (
+    is_blocked_system_path,
+    is_file_in_use,
+    is_hidden_or_system,
+    is_reparse_or_symlink,
+)
+from app.services.timeline import mark_timeline_undone, record_timeline_event
 
 MAX_UNDO_LOG_ROWS = 500
 MAX_PREVIEW_FILES = 150
@@ -74,28 +81,66 @@ def _record_organizer_action_log(target: str, result: str, action: str = "open_f
 
 
 def _resolve_safe_folder(folder_key: str, root_override: Optional[Path] = None) -> Tuple[str, str, Path]:
-    key = re.sub(r"[^a-z]+", "", (folder_key or "").strip().lower())
-    if key not in ORGANIZER_ALLOWED_FOLDERS:
-        raise ValueError(
-            f"Folder '{folder_key}' is not allowlisted for organization. Allowed: Downloads, Desktop, Documents, Pictures, Videos, Music."
-        )
-    display, default_path = ORGANIZER_ALLOWED_FOLDERS[key]
-    base_dir = (root_override if root_override is not None else default_path).expanduser().resolve()
-    canonical_key = display.lower()
-    if not base_dir.exists() or not base_dir.is_dir():
-        raise ValueError(f"{display} folder does not exist on disk.")
-    return canonical_key, display, base_dir
+    raw_input = (folder_key or "").strip()
+    key = re.sub(r"[^a-z]+", "", raw_input.lower())
+    if key in ORGANIZER_ALLOWED_FOLDERS:
+        display, default_path = ORGANIZER_ALLOWED_FOLDERS[key]
+        base_dir = (root_override if root_override is not None else default_path).expanduser().resolve()
+        canonical_key = display.lower()
+        if not base_dir.exists() or not base_dir.is_dir():
+            raise ValueError(f"{display} folder does not exist on disk.")
+        return canonical_key, display, base_dir
 
-
-def _is_within_root(candidate: Path, root: Path) -> bool:
+    # Also allow organizing any user-enabled folder registered in Batch 3 enabled_folders
     try:
-        candidate.resolve().relative_to(root.resolve())
-        return True
-    except ValueError:
-        return False
+        with get_db_cursor() as cursor:
+            cursor.execute(
+                "SELECT id, folder_key, display_name, folder_path, enabled FROM enabled_folders WHERE id = ? OR folder_key = ?",
+                (raw_input, raw_input.lower()),
+            )
+            row = cursor.fetchone()
+    except Exception:
+        row = None
+
+    if row and row["enabled"]:
+        cand = (root_override if root_override is not None else Path(row["folder_path"])).expanduser()
+        if is_reparse_or_symlink(cand):
+            raise ValueError("Symlinks and directory junctions cannot be organized.")
+        base_dir = cand.resolve()
+        if root_override is None and is_blocked_system_path(base_dir):
+            raise ValueError("System folders cannot be organized.")
+        if not base_dir.exists() or not base_dir.is_dir():
+            raise ValueError(f"{row['display_name']} folder does not exist on disk.")
+        return row["folder_key"], row["display_name"], base_dir
+
+    raise ValueError(
+        f"Folder '{folder_key}' is not allowlisted or enabled for organization."
+    )
 
 
-def _classify_file(path: Path, filter_keyword: Optional[str] = None, target_subfolder: Optional[str] = None) -> Optional[str]:
+def validate_suggested_folder_name(folder_name: Optional[str]) -> Optional[str]:
+    """Validate optional model/user folder name strictly in code (reject traversal, separators, invalid chars, or reserved OS names)."""
+    if folder_name is None:
+        return None
+    raw = str(folder_name).strip()
+    if not raw or len(raw) > 48:
+        raise ValueError("Invalid target subfolder name.")
+    if ".." in raw or "/" in raw or "\\" in raw or any(ch in '<>:"|?*' for ch in raw):
+        raise ValueError("Target subfolder name contains forbidden path or filename characters.")
+    clean = " ".join(re.sub(r"[^A-Za-z0-9 _-]+", "", raw).split())[:32]
+    if not clean or clean in (".", ".."):
+        raise ValueError("Invalid target subfolder name.")
+    if clean.upper() in {"CON", "PRN", "AUX", "NUL", "COM1", "COM2", "LPT1", "LPT2"}:
+        raise ValueError("Reserved OS folder name is not allowed.")
+    return clean
+
+
+def _classify_file(
+    path: Path,
+    filter_keyword: Optional[str] = None,
+    target_subfolder: Optional[str] = None,
+    group_by: str = "type",
+) -> Optional[str]:
     name = path.name
     ext = path.suffix.lower()
 
@@ -105,10 +150,16 @@ def _classify_file(path: Path, filter_keyword: Optional[str] = None, target_subf
             if _GAME_KEYWORDS_RE.search(name) or ext in _GAME_EXTENSIONS:
                 return target_subfolder or "Games"
             return None
-        # Keyword filter against filename/extension
         if kw in name.lower():
             return target_subfolder or kw.capitalize()
         return None
+
+    if (group_by or "type").strip().lower() == "date":
+        try:
+            mtime = path.stat().st_mtime
+            return datetime.fromtimestamp(mtime, tz=timezone.utc).strftime("%Y-%m")
+        except OSError:
+            return "Undated"
 
     if _GAME_KEYWORDS_RE.search(name) or ext in _GAME_EXTENSIONS:
         return "Games"
@@ -131,23 +182,30 @@ def _unique_destination(dest_dir: Path, filename: str, reserved: set[str]) -> Pa
     return candidate
 
 
+def _is_within_root(candidate: Path, root: Path) -> bool:
+    try:
+        candidate.resolve().relative_to(root.resolve())
+        return True
+    except ValueError:
+        return False
+
+
 def preview_organize(
     folder_key: str = "downloads",
     filter_keyword: Optional[str] = None,
     target_subfolder: Optional[str] = None,
     root_override: Optional[Path] = None,
+    group_by: str = "type",
 ) -> Dict[str, Any]:
     """
-    Scan top-level regular files in an allowlisted folder and return a Preview plan.
+    Scan top-level regular files in an allowlisted or enabled folder and return a Preview plan.
     Makes ZERO filesystem changes.
     """
     canonical_key, display, root_dir = _resolve_safe_folder(folder_key, root_override=root_override)
+    norm_group_by = "date" if (group_by or "").strip().lower() == "date" else "type"
 
     if target_subfolder:
-        clean_sub = re.sub(r"[^A-Za-z0-9 _-]+", "", target_subfolder).strip()
-        if not clean_sub or clean_sub in (".", ".."):
-            raise ValueError("Invalid target subfolder name.")
-        target_subfolder = clean_sub
+        target_subfolder = validate_suggested_folder_name(target_subfolder)
 
     moves: List[Dict[str, Any]] = []
     skipped_items: List[Dict[str, str]] = []
@@ -156,20 +214,36 @@ def preview_organize(
     for entry in sorted(root_dir.iterdir(), key=lambda p: p.name.lower()):
         if len(moves) >= MAX_PREVIEW_FILES:
             break
-        if not entry.is_file() or entry.is_symlink():
+        if is_reparse_or_symlink(entry):
+            if entry.is_symlink() or entry.is_dir() or entry.is_file():
+                skipped_items.append({"file": entry.name, "reason": "symlink or junction skipped"})
             continue
-        if entry.name.startswith(".") or entry.name.lower() in _SKIP_FILENAMES:
+        if not entry.is_file():
+            continue
+        if is_hidden_or_system(entry):
+            skipped_items.append({"file": entry.name, "reason": "hidden or system file skipped"})
             continue
         if entry.suffix.lower() in _SKIP_EXTENSIONS:
             skipped_items.append({"file": entry.name, "reason": "in-progress download/temp"})
+            continue
+        if is_file_in_use(entry):
+            skipped_items.append({"file": entry.name, "reason": "file currently in use"})
             continue
 
         resolved_entry = entry.resolve()
         if not _is_within_root(resolved_entry, root_dir):
             skipped_items.append({"file": entry.name, "reason": "outside folder root"})
             continue
+        if resolved_entry.drive and root_dir.drive and resolved_entry.drive.lower() != root_dir.drive.lower():
+            skipped_items.append({"file": entry.name, "reason": "cross-drive moves disabled"})
+            continue
 
-        category = _classify_file(entry, filter_keyword=filter_keyword, target_subfolder=target_subfolder)
+        category = _classify_file(
+            entry,
+            filter_keyword=filter_keyword,
+            target_subfolder=target_subfolder,
+            group_by=norm_group_by,
+        )
         if not category:
             continue
 
@@ -208,7 +282,7 @@ def preview_organize(
     batch_label = (
         f"Sort {filter_keyword} files in {display}"
         if filter_keyword
-        else f"Organize {display} by category"
+        else f"Organize {display} by {norm_group_by}"
     )
 
     _PENDING_ORGANIZE_PLANS[plan_id] = {
@@ -249,6 +323,13 @@ def execute_organize_plan(plan_id: str, approved: bool = False) -> Dict[str, Any
 
     if not approved:
         _record_organizer_action_log(plan["batch_label"], "denied by user", action="rejected")
+        record_timeline_event(
+            event_type="organize_files",
+            action="rejected",
+            target=plan["batch_label"],
+            result="denied by user",
+            undoable=False,
+        )
         return {
             "executed": False,
             "mode": "denied",
@@ -269,8 +350,14 @@ def execute_organize_plan(plan_id: str, approved: bool = False) -> Dict[str, Any
         if not _is_within_root(src, root_dir) or not _is_within_root(intended_dst, root_dir):
             skipped.append({"file": item["filename"], "reason": "path escaped folder root"})
             continue
-        if not src.exists() or not src.is_file() or src.is_symlink():
+        if src.drive and root_dir.drive and src.drive.lower() != root_dir.drive.lower():
+            skipped.append({"file": item["filename"], "reason": "cross-drive moves disabled"})
+            continue
+        if is_reparse_or_symlink(src) or not src.exists() or not src.is_file():
             skipped.append({"file": item["filename"], "reason": "source missing or symlink"})
+            continue
+        if is_file_in_use(src):
+            skipped.append({"file": item["filename"], "reason": "file currently in use"})
             continue
 
         cur_stat = src.stat()
@@ -329,6 +416,15 @@ def execute_organize_plan(plan_id: str, approved: bool = False) -> Dict[str, Any
     if skipped:
         summary += f" Skipped {len(skipped)}."
     _record_organizer_action_log(plan["batch_label"], summary, action="open_folder")
+    record_timeline_event(
+        event_type="organize_files",
+        action="organize_files",
+        target=plan["batch_label"],
+        result=summary if moved else (skipped[0]["reason"] if skipped else "no files moved"),
+        undoable=bool(moved),
+        undo_kind="file_batch" if moved else None,
+        undo_ref=batch_id if moved else None,
+    )
 
     return {
         "executed": len(moved) > 0,
@@ -475,11 +571,19 @@ def undo_organize_batch(batch_id: Optional[str] = None, root_override: Optional[
                 f"UPDATE action_undo_log SET status = 'undone' WHERE id IN ({placeholders})",
                 tuple(restored_ids),
             )
+        mark_timeline_undone("file_batch", batch_id)
 
     summary = f"Restored {len(restored_ids)} file(s) in {display}."
     if skipped:
         summary += f" Skipped {len(skipped)}."
     _record_organizer_action_log(f"Undo {active_rows[0]['batch_label']}", summary, action="open_folder")
+    record_timeline_event(
+        event_type="undo_action",
+        action="undo_organize",
+        target=active_rows[0]["batch_label"],
+        result=summary,
+        undoable=False,
+    )
 
     return {
         "undone": len(restored_ids) > 0,

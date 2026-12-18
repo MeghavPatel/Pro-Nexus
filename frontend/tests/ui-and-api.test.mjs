@@ -36,41 +36,36 @@ async function importTsxModule(relativeSrcPath) {
   }
 }
 
-test('GrokBlob renders idle, listening, and processing SVG states cleanly', async () => {
-  const { GrokBlob } = await importTsxModule('src/components/companion/GrokBlob.tsx');
-
-  const idleHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(GrokBlob, { state: 'idle', size: 'sm' }));
-  assert.ok(idleHtml.includes('<svg'), 'Idle GrokBlob must render SVG orb');
-  assert.equal(idleHtml.includes('animate-grok-swirl'), false, 'Idle orb must not swirl unnecessarily');
-
-  const listeningHtml = ReactDOMServer.renderToStaticMarkup(
-    React.createElement(GrokBlob, { state: 'listening', size: 'md' })
+test('Standalone Mini Mode companion.html includes GPU-only motion states and reduced-motion pause', async () => {
+  const companionHtml = fs.readFileSync(path.resolve(frontendRoot, '..', 'desktop', 'companion.html'), 'utf8');
+  assert.ok(companionHtml.includes('orb-btn'), 'Mini Mode companion must keep orb button');
+  assert.ok(companionHtml.includes('orb-idle-breathe'), 'Mini Mode companion must include idle breathing');
+  assert.ok(companionHtml.includes('orb-think-spin'), 'Mini Mode companion must include thinking state');
+  assert.ok(companionHtml.includes('html.window-hidden *'), 'Mini Mode companion must pause when hidden');
+  assert.ok(companionHtml.includes('@media (prefers-reduced-motion: reduce)'), 'Mini Mode companion must honor reduced motion');
+  assert.ok(companionHtml.includes("img-src 'self' data:"), 'Companion CSP must permit preview data URLs');
+  assert.ok(
+    companionHtml.includes('captureRegionBtn') &&
+      companionHtml.includes('confirmCaptureBtn') &&
+      companionHtml.includes('discardCaptureBtn'),
+    'Companion HTML must include Batch 4 capture & confirm controls'
   );
-  assert.ok(listeningHtml.includes('animate-grok-swirl'), 'Listening orb should activate cosmic swirl');
-
-  const processingHtml = ReactDOMServer.renderToStaticMarkup(
-    React.createElement(GrokBlob, { state: 'processing', size: 'lg' })
-  );
-  assert.ok(processingHtml.includes('width="52"'), 'Large GrokBlob must render 52px container');
 });
 
-test('DynamicIsland renders standby pill and ActionLogView renders audit header', async () => {
+test('ActionLogView renders audit header, MemoryManager, ProjectList, Header, and SettingsView cleanly', async () => {
   globalThis.window = {
     location: { hash: '' },
     nexusAPI: { companion: { onStateChange: () => () => {} } },
   };
-  const { DynamicIsland } = await importTsxModule('src/components/companion/DynamicIsland.tsx');
   const { ActionLogView } = await importTsxModule('src/components/actions/ActionLogView.tsx');
   const { MemoryManager } = await importTsxModule('src/components/memory/MemoryManager.tsx');
   const { ProjectList } = await importTsxModule('src/components/projects/ProjectList.tsx');
   const { Header } = await importTsxModule('src/components/layout/Header.tsx');
 
-  const islandHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(DynamicIsland, {}));
-  assert.ok(islandHtml.includes('NEXUS Background'), 'Collapsed DynamicIsland should display default status');
-  assert.ok(islandHtml.includes('Click to expand'), 'Collapsed pill should advertise click/double-click action');
-
   const actionHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(ActionLogView, {}));
   assert.ok(actionHtml.includes('Level 2 Action Log &amp; Allowlist'), 'ActionLogView should display header');
+  assert.ok(actionHtml.includes('Activity Timeline'), 'ActionLogView should display unified Activity Timeline');
+  assert.ok(actionHtml.includes('One-Click Routines'), 'ActionLogView should display Batch 8 One-Click Routines panel');
   assert.ok(actionHtml.includes('Prompt-Injection Guarded'), 'ActionLogView should display safety guarantee');
   assert.ok(actionHtml.includes('File Organization Batches (24h Verified Undo)'), 'ActionLogView should display 24h Undo card');
   assert.ok(actionHtml.includes('Scoped Desktop Windows'), 'ActionLogView should display Phase 4B UIA panel');
@@ -87,6 +82,14 @@ test('DynamicIsland renders standby pill and ActionLogView renders audit header'
   assert.ok(
     projectHtml.includes('Developer Project Planner &amp; Option Advisor'),
     'ProjectList should render Developer Project Planner & Option Advisor'
+  );
+  assert.ok(
+    projectHtml.includes('File Finder &amp; Safe Organizer'),
+    'ProjectList should render Batch 3 File Finder & Safe Organizer card'
+  );
+  assert.ok(
+    projectHtml.includes('Explain Clipboard Error'),
+    'ProjectList should expose Explain Clipboard Error action'
   );
 
   const headerHtml = ReactDOMServer.renderToStaticMarkup(
@@ -170,6 +173,11 @@ test('api.ts attaches X-NEXUS-Token and enforces user_typed / shutdown headers',
   assert.equal(calls[2].url, 'http://127.0.0.1:8765/api/system/self-query');
   assert.equal(calls[2].init.headers.get('X-NEXUS-Token'), 'test-secret-token-123');
   assert.deepEqual(JSON.parse(calls[2].init.body), { message: 'how much RAM is free?', input_source: 'user_typed' });
+
+  await api.email.syncNow(10);
+  assert.equal(calls[3].url, 'http://127.0.0.1:8765/api/email/sync');
+  assert.equal(calls[3].init.headers.get('X-NEXUS-Token'), 'test-secret-token-123');
+  assert.deepEqual(JSON.parse(calls[3].init.body), { max_messages: 10, input_source: 'user_typed' });
 });
 
 test('SettingsView derives hardware-scaled RAM presets without exceeding host RAM', async () => {
@@ -205,10 +213,29 @@ test('SettingsView derives hardware-scaled RAM presets without exceeding host RA
   assert.ok(settings16Html.includes('Max selectable: 12 GB'));
   assert.equal(settings16Html.includes('>32 GB<'), false);
   assert.ok(settings16Html.includes('Voice Intelligence'));
+  assert.ok(settings16Html.includes('Hardware-Aware Model Setup &amp; Shipped Catalog'));
+  assert.ok(settings16Html.includes('Declarative Skills &amp; Versioned Manifests'));
+  assert.ok(settings16Html.includes('Arbitrary Code Plugins Locked'));
+  assert.ok(settings16Html.includes('Optional Remote Access (Tailscale Only · OFF by Default)'));
+  assert.ok(settings16Html.includes('Disable Remote Access Now'));
+  assert.ok(settings16Html.includes('Read-Only Email Notifier'));
+  assert.ok(settings16Html.includes('Windows Credential Manager'));
+  assert.ok(settings16Html.includes('How Email Notifier Works &amp; 3-Step Setup'));
+  const cssSource = fs.readFileSync(path.join(frontendRoot, 'src', 'styles', 'index.css'), 'utf8');
+  assert.ok(cssSource.includes('html.dark select option'));
   assert.ok(settings16Html.includes('Push-to-Talk Only'));
   assert.ok(settings16Html.includes('Appearance &amp; Spatial Theme'));
   assert.ok(settings16Html.includes('Light Glass'));
   assert.ok(settings16Html.includes('Dark Mode'));
+  assert.ok(settings16Html.includes('MINI BLOB Floating Companion'));
+  assert.ok(settings16Html.includes('Enable Floating MINI BLOB'));
+  assert.ok(settings16Html.includes('Launch MINI BLOB Automatically When NEXUS Starts (OFF by Default)'));
+  assert.ok(settings16Html.includes('Windows OS login startup remains disabled'));
+  assert.ok(settings16Html.includes('Global Toggle Shortcut'));
+  assert.ok(settings16Html.includes('Screen Capture'));
+  assert.ok(settings16Html.includes('Camera Access'));
+  assert.ok(settings16Html.includes('Disabled'));
+  assert.ok(settings16Html.includes('Screen capture and camera access are not enabled yet'));
 
   const darkSettingsHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(SettingsView, {
@@ -230,20 +257,43 @@ test('SettingsView derives hardware-scaled RAM presets without exceeding host RA
   assert.ok(darkSettingsHtml.includes('aria-pressed="true"'));
 });
 
-test('GrokBlob speaking state, WAV encoder, and VoiceSettingsCard render cleanly', async () => {
-  const { GrokBlob } = await importTsxModule('src/components/companion/GrokBlob.tsx');
+test('ToastStack, WAV encoder, VoiceSettingsCard, SourceCardsList, and motion CSS render cleanly', async () => {
   const { encodeMonoWav16k } = await importTsxModule('src/hooks/usePushToTalk.ts');
   const { VoiceSettingsCard } = await importTsxModule('src/components/settings/VoiceSettingsCard.tsx');
+  const { ToastStack } = await importTsxModule('src/components/common/ToastStack.tsx');
+  assert.equal(typeof ToastStack, 'function');
 
-  const speakingHtml = ReactDOMServer.renderToStaticMarkup(
-    React.createElement(GrokBlob, { state: 'speaking', size: 'md' })
-  );
-  assert.ok(speakingHtml.includes('animate-grok-swirl'));
-  assert.ok(speakingHtml.includes('bg-emerald-400/40'));
+  const motionCss = fs.readFileSync(path.join(frontendRoot, 'src', 'styles', 'index.css'), 'utf8');
+  assert.ok(motionCss.includes('@media (prefers-reduced-motion: reduce)'));
+  assert.ok(motionCss.includes('html.window-hidden *'));
+  assert.ok(motionCss.includes('.nx-line-draw'));
+  assert.ok(motionCss.includes('.nx-bar-grow-y'));
+  assert.ok(motionCss.includes('.nx-toast-enter'));
 
   const voiceHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(VoiceSettingsCard, {}));
   assert.ok(voiceHtml.includes('Push-to-Talk Only'));
   assert.ok(voiceHtml.includes('Alt+Shift+V'));
+  assert.ok(voiceHtml.includes('Voice Mode (OFF by Default'));
+  assert.ok(voiceHtml.includes('Benchmark STT + TTS + Chat'));
+
+  const { SourceCardsList } = await importTsxModule('src/components/research/SourceCardsList.tsx');
+  const sourceHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(SourceCardsList, {
+      sources: [
+        {
+          url: 'https://example.org/dpdp-act',
+          domain: 'example.org',
+          title: 'DPDP Act Section 4',
+          excerpt: 'A person may process personal data only for a lawful purpose with consent.',
+          fetched_at: '2026-12-14T00:00:00Z',
+          bytes_read: 512,
+        },
+      ],
+    })
+  );
+  assert.ok(sourceHtml.includes('Cited Sources (1)'));
+  assert.ok(sourceHtml.includes('DPDP Act Section 4'));
+  assert.ok(sourceHtml.includes('lawful purpose with consent'));
 
   const wavBlob = encodeMonoWav16k([new Float32Array(4800)], 48000);
   const bytes = new Uint8Array(await wavBlob.arrayBuffer());
@@ -252,4 +302,16 @@ test('GrokBlob speaking state, WAV encoder, and VoiceSettingsCard render cleanly
   assert.equal(String.fromCharCode(...bytes.slice(8, 12)), 'WAVE');
   // 4800 samples at 48kHz downsampled 3:1 -> 1600 samples * 2 bytes + 44 header = 3244 bytes
   assert.equal(bytes.length, 3244);
+
+  const memStore = new Map();
+  globalThis.localStorage = {
+    getItem: (k) => (memStore.has(k) ? memStore.get(k) : null),
+    setItem: (k, v) => memStore.set(k, String(v)),
+    removeItem: (k) => memStore.delete(k),
+  };
+  const { loadSavedDraft, persistDraft } = await importTsxModule('src/components/chat/ConversationWorkspace.tsx');
+  persistDraft('conv-1', 'Unsent architectural question');
+  assert.equal(loadSavedDraft('conv-1'), 'Unsent architectural question');
+  persistDraft('conv-1', '');
+  assert.equal(loadSavedDraft('conv-1'), '');
 });

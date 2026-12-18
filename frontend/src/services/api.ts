@@ -4,6 +4,18 @@ import {
   DiscoverySession,
   DiscoveryQuestion,
   FileUndoBatch,
+  EnabledFolderItem,
+  FileSearchResponse,
+  OrganizePreviewResponse,
+  HardwareSetupStatusResponse,
+  RoutinesResponse,
+  SavedRoutineItem,
+  RoutineStepItem,
+  SkillManifest,
+  InstalledSkillItem,
+  SkillsListResponse,
+  RemoteAccessStatusResponse,
+  EmailNotifierStatusResponse,
   ProjectSpecification,
   MemoryItem,
   MemorySearchResponse,
@@ -17,9 +29,12 @@ import {
   WorkspaceTreeResponse,
   WorkspaceFileReadResponse,
   WorkspaceIntelligenceResponse,
+  WorkspaceSymbolItem,
+  ClipboardExplainResponse,
   ResearchRequestItem,
   Level2RouteResponse,
   Level2ActionLog,
+  ActivityTimelineItem,
   CustomAllowlistApp,
   DesktopInspectResponse,
   DesktopWindowInfo,
@@ -386,6 +401,44 @@ export const api = {
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       return data;
     },
+    getSetupStatus: async (): Promise<HardwareSetupStatusResponse> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/ai/setup/status`, { headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    dismissSetup: async (dismissed: boolean = true): Promise<{ setup_dismissed: boolean }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/ai/setup/dismiss`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ dismissed })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    pullSetupModel: async (
+      modelTag: string,
+      confirmLicense: boolean,
+      runBenchmark: boolean = true
+    ): Promise<any> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/ai/setup/pull`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          model_tag: modelTag,
+          confirm_license: confirmLicense,
+          run_benchmark: runBenchmark,
+          input_source: 'user_typed'
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
     switchModel: async (modelName: string, isExplicitConfirmation: boolean = false) => {
       const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
       const res = await nexusFetch(`${API_BASE}/ai/switch`, {
@@ -586,6 +639,41 @@ export const api = {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       return data;
+    },
+    symbols: async (
+      rootPath: string,
+      query: string = '',
+      limit: number = 80
+    ): Promise<{ symbols: WorkspaceSymbolItem[]; matching_files: string[]; scanned_files: number }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/workspace/symbols`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ root_path: rootPath, query, limit })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    explainClipboard: async (
+      text: string,
+      rootPath?: string,
+      useAi: boolean = false
+    ): Promise<ClipboardExplainResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/workspace/explain-clipboard`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          text,
+          root_path: rootPath || null,
+          use_ai: useAi,
+          input_source: 'user_typed'
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
     }
   },
 
@@ -662,6 +750,20 @@ export const api = {
     },
     logs: (limit: number = 50): Promise<Level2ActionLog[]> =>
       safeFetch<Level2ActionLog[]>(`${API_BASE}/actions/logs?limit=${limit}`, undefined, []),
+    timeline: (limit: number = 100): Promise<ActivityTimelineItem[]> =>
+      safeFetch<ActivityTimelineItem[]>(`${API_BASE}/actions/timeline?limit=${limit}`, undefined, []),
+    undoTimelineEvent: async (
+      eventId: number
+    ): Promise<{ undone: boolean; event_id: number; undo_kind?: string; reply: string }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/actions/timeline/${eventId}/undo`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
     allowlist: (): Promise<{
       apps: { id: string; display: string; custom?: boolean }[];
       custom_apps?: CustomAllowlistApp[];
@@ -747,6 +849,104 @@ export const api = {
       const data = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
       return data;
+    },
+
+    organizePreview: async (payload: {
+      folder_key: string;
+      group_by?: 'type' | 'date';
+      filter_keyword?: string;
+      target_subfolder?: string;
+    }): Promise<OrganizePreviewResponse> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/actions/organize/preview`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+
+    organizeExecute: async (planId: string, approved = true) => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/actions/organize/execute`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ plan_id: planId, approved })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    benchmark: async (): Promise<any> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/voice/benchmark`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+
+    routines: (): Promise<RoutinesResponse> =>
+      safeFetch<RoutinesResponse>(`${API_BASE}/actions/routines`, undefined, { routines: [], suggestions: [] }),
+
+    approveRoutine: async (payload: {
+      name: string;
+      steps: RoutineStepItem[];
+      time_bucket?: string;
+      pattern_key?: string;
+    }): Promise<SavedRoutineItem> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/actions/routines/approve`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+
+    dismissRoutine: async (patternKey: string, name?: string, timeBucket?: string) => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/actions/routines/dismiss`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          pattern_key: patternKey,
+          name: name || 'Dismissed Routine',
+          time_bucket: timeBucket || 'anytime'
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+
+    runRoutine: async (routineId: string): Promise<{ executed: boolean; reply: string }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/actions/routines/${encodeURIComponent(routineId)}/run`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ approved: true, input_source: 'user_typed' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+
+    deleteRoutine: async (routineId: string): Promise<{ removed: boolean }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/actions/routines/${encodeURIComponent(routineId)}`, {
+        method: 'DELETE',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
     }
   },
 
@@ -782,6 +982,8 @@ export const api = {
       safeFetch<VoiceStatus>(`${API_BASE}/voice/status`, undefined, {
         mode: 'push_to_talk_only',
         passive_listening: false,
+        voice_enabled: false,
+        voice_cloning_enabled: false,
         is_speaking: false,
         is_transcribing: false,
         last_stt_ms: null,
@@ -793,12 +995,16 @@ export const api = {
           stt: { ready: false, active_engine: null, installed_engines: [] },
           tts: { ready: false, active_engine: null, installed_engines: [] }
         },
+        profiles: [],
         settings: {
-          tts_enabled: true,
+          voice_enabled: false,
+          tts_enabled: false,
           speak_main_chat: false,
           stt_model: 'base',
           tts_rate: 185,
-          preferred_tts: 'auto'
+          preferred_tts: 'auto',
+          voice_profile: 'female_nova',
+          voice_cloning_enabled: false
         }
       }),
     updateSettings: async (settings: Partial<VoiceSettings>) => {
@@ -846,6 +1052,323 @@ export const api = {
       });
       const data = await res.json().catch(() => ({ stopped: false }));
       if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    benchmark: async (): Promise<any> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/voice/benchmark`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+      return data;
+    }
+  },
+
+  skills: {
+    list: (): Promise<SkillsListResponse> =>
+      safeFetch<SkillsListResponse>(`${API_BASE}/skills`, undefined, {
+        skills: [],
+        templates: [],
+        schema_version: 1,
+        arbitrary_code_plugins_allowed: false,
+        sandbox_notice: 'Declarative allowlisted skills only.'
+      }),
+    install: async (manifest: SkillManifest, approved: boolean = true): Promise<InstalledSkillItem> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/skills/install`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ manifest, approved, input_source: 'user_typed' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    toggle: async (skillId: string, enabled: boolean): Promise<InstalledSkillItem> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/skills/${encodeURIComponent(skillId)}/toggle`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ enabled })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    runAction: async (skillId: string, actionId: string): Promise<{ executed: boolean; reply: string }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/skills/${encodeURIComponent(skillId)}/run`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ action_id: actionId, approved: true, input_source: 'user_typed' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    uninstall: async (skillId: string): Promise<{ uninstalled: boolean }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/skills/${encodeURIComponent(skillId)}`, {
+        method: 'DELETE',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    }
+  },
+
+  remote: {
+    status: (): Promise<RemoteAccessStatusResponse> =>
+      safeFetch<RemoteAccessStatusResponse>(`${API_BASE}/remote/status`, undefined, {
+        enabled: false,
+        warning: 'Remote access is OFF by default.',
+        tailscale_ip: '',
+        detected_tailscale_ips: [],
+        browser_profile_path: '',
+        browser_profile_note: '',
+        session_unlocked: true,
+        sqlcipher: { sqlcipher_driver_installed: false, encrypted_backup_available: true, note: '' },
+        devices: [],
+        approvals: [],
+        audit_logs: []
+      }),
+    setConfig: async (payload: {
+      enabled: boolean;
+      tailscale_ip?: string;
+      browser_profile_path?: string;
+      confirm_risk: boolean;
+    }): Promise<RemoteAccessStatusResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/remote/config`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    disableNow: async () => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/remote/disable-now`, { method: 'POST', headers });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    createQr: async (port: number = 8765): Promise<{ pair_id: string; pairing_code: string; pairing_url: string; qr_svg: string; expires_in_sec: number }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/remote/pair/qr`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ port })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    revokeDevice: async (deviceId: string) => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/remote/devices/${encodeURIComponent(deviceId)}/revoke`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    encryptBackup: async (passphrase: string): Promise<{ exported: boolean; backup_name: string }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/remote/db/encrypt-backup`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ passphrase })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    }
+  },
+
+  files: {
+    listFolders: async (): Promise<EnabledFolderItem[]> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/files/folders`, { headers });
+      const data = await res.json().catch(() => []);
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return Array.isArray(data) ? data : [];
+    },
+
+    toggleFolder: async (
+      folderKey: string,
+      enabled: boolean,
+      contentIndexEnabled?: boolean
+    ): Promise<EnabledFolderItem> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/files/folders/toggle`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          folder_key: folderKey,
+          enabled,
+          ...(contentIndexEnabled !== undefined ? { content_index_enabled: contentIndexEnabled } : {})
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+
+    addFolder: async (folderPath: string, displayName?: string): Promise<EnabledFolderItem> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/files/folders/add`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({
+          folder_path: folderPath,
+          ...(displayName ? { display_name: displayName } : {})
+        })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+
+    setContentIndex: async (folderId: string, contentIndexEnabled: boolean): Promise<EnabledFolderItem> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/files/folders/${encodeURIComponent(folderId)}/content-index`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ content_index_enabled: contentIndexEnabled })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+
+    removeFolder: async (folderId: string): Promise<{ removed: boolean }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/files/folders/${encodeURIComponent(folderId)}`, {
+        method: 'DELETE',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+
+    indexFolder: async (
+      folderId: string
+    ): Promise<{ indexed_files: number; skipped_secrets: number; display_name: string }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/files/index/${encodeURIComponent(folderId)}`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+
+    search: async (payload: {
+      query?: string;
+      file_type?: string;
+      folder_id?: string;
+      min_size_kb?: number;
+      max_size_kb?: number;
+      modified_after?: string;
+      modified_before?: string;
+      use_content_index?: boolean;
+      limit?: number;
+    }): Promise<FileSearchResponse> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/files/search`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    }
+  },
+
+  email: {
+    status: (): Promise<EmailNotifierStatusResponse> =>
+      safeFetch<EmailNotifierStatusResponse>(`${API_BASE}/email/status`, undefined, {
+        enabled: false,
+        provider_preset: 'gmail_app_password',
+        imap_host: 'imap.gmail.com',
+        imap_port: 993,
+        username: '',
+        webmail_base_url: 'https://mail.google.com/mail/u/0/#search/',
+        company_domains: [],
+        payment_keywords: [],
+        last_sync_at: null,
+        last_error: '',
+        has_app_password: false,
+        vault_available: true,
+        read_only: true,
+        stores_body: false,
+        google_policy_note: '',
+        unread_count: 0,
+        notifications: []
+      }),
+    saveConfig: async (payload: {
+      enabled: boolean;
+      provider_preset?: string;
+      imap_host?: string;
+      imap_port?: number;
+      username: string;
+      app_password?: string;
+      webmail_base_url?: string;
+      company_domains?: string[];
+      payment_keywords?: string[];
+      confirm_risk: boolean;
+    }): Promise<EmailNotifierStatusResponse> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/email/config`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ ...payload, input_source: 'user_typed' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    syncNow: async (
+      maxMessages: number = 25
+    ): Promise<{ checked: number; scan_mode?: string; new_count: number; status: EmailNotifierStatusResponse }> => {
+      const headers = await buildAuthHeaders({ 'Content-Type': 'application/json' });
+      const res = await nexusFetch(`${API_BASE}/email/sync`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ max_messages: maxMessages, input_source: 'user_typed' })
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    markSeen: async (notificationId: string): Promise<{ marked_seen: boolean; id: string }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/email/notifications/${encodeURIComponent(notificationId)}/seen`, {
+        method: 'POST',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
+      return data;
+    },
+    clearCredentials: async (): Promise<{ removed: boolean; status: EmailNotifierStatusResponse }> => {
+      const headers = await buildAuthHeaders();
+      const res = await nexusFetch(`${API_BASE}/email/credentials?input_source=user_typed`, {
+        method: 'DELETE',
+        headers
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) throw new Error(data?.detail || `HTTP ${res.status}`);
       return data;
     }
   }

@@ -1,12 +1,40 @@
 import React, { useEffect, useState } from 'react';
-import { Mic, Play, ShieldCheck, Square, Volume2 } from 'lucide-react';
+import { Gauge, Mic, Play, ShieldCheck, Square, Volume2 } from 'lucide-react';
 import { api } from '../../services/api';
 import { VoiceStatus } from '../../types';
 
 export const VoiceSettingsCard: React.FC = () => {
-  const [voice, setVoice] = useState<VoiceStatus | null>(null);
+  const [voice, setVoice] = useState<VoiceStatus | null>({
+    mode: 'push_to_talk_only',
+    passive_listening: false,
+    voice_enabled: false,
+    voice_cloning_enabled: false,
+    is_speaking: false,
+    is_transcribing: false,
+    last_stt_ms: null,
+    last_tts_ms: null,
+    last_stt_engine: null,
+    last_tts_engine: null,
+    limits: { max_audio_bytes: 10 * 1024 * 1024, max_text_chars: 1500 },
+    engines: {
+      stt: { ready: false, active_engine: null, installed_engines: [] },
+      tts: { ready: false, active_engine: null, installed_engines: [] },
+    },
+    settings: {
+      voice_enabled: false,
+      tts_enabled: false,
+      speak_main_chat: false,
+      stt_model: 'base',
+      tts_rate: 185,
+      preferred_tts: 'auto',
+      voice_profile: 'female_nova',
+      voice_cloning_enabled: false,
+    },
+  });
   const [saving, setSaving] = useState(false);
   const [speakingTest, setSpeakingTest] = useState(false);
+  const [benchmarking, setBenchmarking] = useState(false);
+  const [benchResult, setBenchResult] = useState<any | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
 
   useEffect(() => {
@@ -56,6 +84,19 @@ export const VoiceSettingsCard: React.FC = () => {
     } catch (err) {
       setSpeakingTest(false);
       setNotice(err instanceof Error ? err.message : 'TTS playback unavailable');
+    }
+  };
+
+  const handleBenchmarkPipeline = async () => {
+    setNotice(null);
+    setBenchmarking(true);
+    try {
+      const res = await api.voice.benchmark();
+      setBenchResult(res);
+    } catch (err) {
+      setNotice(err instanceof Error ? err.message : 'Voice benchmark failed.');
+    } finally {
+      setBenchmarking(false);
     }
   };
 
@@ -110,6 +151,29 @@ export const VoiceSettingsCard: React.FC = () => {
       {/* Policy Controls */}
       {voice && (
         <div className="space-y-3 pt-1">
+          <div className="flex items-center justify-between gap-4 pb-2 border-b border-black/[0.06] dark:border-white/[0.08]">
+            <div>
+              <span className="text-xs font-semibold text-spatial-ink block">
+                Voice Mode (OFF by Default · Push-to-Talk Only)
+              </span>
+              <span className="text-[11px] text-spatial-muted">
+                No wake word. Double-click the Mini Blob or press Alt+Shift+V to speak once enabled.
+              </span>
+            </div>
+            <button
+              type="button"
+              disabled={saving}
+              onClick={() => void updateSetting({ voice_enabled: !voice.settings.voice_enabled })}
+              className={`px-3.5 py-1.5 rounded-full border text-xs font-semibold shrink-0 transition-colors ${
+                voice.settings.voice_enabled
+                  ? 'bg-emerald-500/15 border-emerald-500/35 text-spatial-green'
+                  : 'vision-field text-spatial-muted hover:text-spatial-ink'
+              }`}
+            >
+              {voice.settings.voice_enabled ? 'ON' : 'OFF'}
+            </button>
+          </div>
+
           <div className="flex items-center justify-between gap-4">
             <div>
               <span className="text-xs font-medium text-spatial-ink block">
@@ -158,6 +222,32 @@ export const VoiceSettingsCard: React.FC = () => {
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-1">
             <div>
+              <label className="text-xs text-spatial-muted block mb-1">
+                Verified Original Voice Profile (No Cloning)
+              </label>
+              <select
+                value={voice.settings.voice_profile || 'female_nova'}
+                disabled={saving}
+                onChange={(e) => void updateSetting({ voice_profile: e.target.value })}
+                className="w-full px-3.5 py-2 rounded-2xl vision-field text-xs text-spatial-ink focus:outline-none"
+              >
+                {(voice.profiles && voice.profiles.length > 0
+                  ? voice.profiles
+                  : [
+                      { id: 'female_nova', label: 'Female (Original)', license: 'Apache-2.0 / SAPI5' },
+                      { id: 'male_atlas', label: 'Male (Original)', license: 'Apache-2.0 / SAPI5' },
+                      { id: 'child_pip', label: 'Child-Style (Synthetic Original)', license: 'Apache-2.0 / SAPI5' },
+                      { id: 'anime_kira', label: 'Anime-Style (Synthetic Original)', license: 'Apache-2.0 / SAPI5' },
+                    ]
+                ).map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label} — {p.license}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div>
               <label className="text-xs text-spatial-muted block mb-1">Offline Whisper STT Tier</label>
               <select
                 value={voice.settings.stt_model}
@@ -199,28 +289,51 @@ export const VoiceSettingsCard: React.FC = () => {
             </div>
           </div>
 
-          <div className="flex items-center justify-between pt-1">
-            <button
-              type="button"
-              disabled={!ttsReady}
-              onClick={() => void handleTestVoice()}
-              className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full vision-field hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-xs font-medium text-spatial-ink disabled:opacity-40 transition-colors"
-            >
-              {speakingTest ? (
-                <>
-                  <Square className="w-3 h-3 text-spatial-red fill-current" />
-                  <span>Stop Test Voice</span>
-                </>
-              ) : (
-                <>
-                  <Volume2 className="w-3.5 h-3.5 text-spatial-teal" />
-                  <Play className="w-3 h-3" />
-                  <span>Test Offline Voice</span>
-                </>
-              )}
-            </button>
+          <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                disabled={!ttsReady || !voice.settings.voice_enabled}
+                onClick={() => void handleTestVoice()}
+                className="inline-flex items-center gap-1.5 px-4 py-1.5 rounded-full vision-field hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-xs font-medium text-spatial-ink disabled:opacity-40 transition-colors"
+              >
+                {speakingTest ? (
+                  <>
+                    <Square className="w-3 h-3 text-spatial-red fill-current" />
+                    <span>Stop Test Voice</span>
+                  </>
+                ) : (
+                  <>
+                    <Volume2 className="w-3.5 h-3.5 text-spatial-teal" />
+                    <Play className="w-3 h-3" />
+                    <span>Test Offline Voice</span>
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                disabled={benchmarking}
+                onClick={() => void handleBenchmarkPipeline()}
+                className="inline-flex items-center gap-1.5 px-3.5 py-1.5 rounded-full vision-field hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-xs font-medium text-spatial-ink disabled:opacity-40 transition-colors"
+              >
+                <Gauge className="w-3.5 h-3.5 text-spatial-teal" />
+                <span>{benchmarking ? 'Benchmarking...' : 'Benchmark STT + TTS + Chat'}</span>
+              </button>
+            </div>
             {notice && <span className="text-[11px] text-spatial-amber">{notice}</span>}
           </div>
+
+          {benchResult && (
+            <div className="rounded-2xl vision-field p-3 text-[11px] text-spatial-muted space-y-1">
+              <div className="text-spatial-ink font-semibold">
+                16 GB Pipeline Check · RAM Free: {benchResult.ram_available_before_gb} GB -&gt; {benchResult.ram_available_after_gb} GB
+              </div>
+              <div>
+                STT ({benchResult.stt?.engine || 'none'}): {benchResult.stt?.status} · TTS ({benchResult.tts?.engine || 'none'} · Kokoro={benchResult.tts?.kokoro_installed ? 'ready' : 'not installed'}, Piper=archived) · Chat ({benchResult.chat?.model}): {benchResult.chat?.elapsed_ms ? `${benchResult.chat.elapsed_ms} ms (${benchResult.chat.tokens_per_second ?? '—'} tok/s)` : benchResult.chat?.status}
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

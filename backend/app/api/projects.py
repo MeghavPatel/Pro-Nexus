@@ -8,6 +8,7 @@ import uuid
 import json
 from app.db.database import get_db_cursor
 from app.services.project_advisor import generate_project_advice
+from app.services.timeline import record_timeline_event
 
 router = APIRouter(prefix="/api/projects", tags=["Projects"])
 
@@ -74,6 +75,14 @@ def create_project(req: ProjectCreateRequest):
             """,
             (project_id, req.name, req.description, spec_json)
         )
+
+    record_timeline_event(
+        event_type="project_create",
+        action="project_create",
+        target=req.name,
+        result="created",
+        undoable=False,
+    )
 
     return {
         "id": project_id,

@@ -28,6 +28,10 @@ from app.api.research import router as research_router
 from app.api.actions import router as actions_router
 from app.api.free_apis import router as free_apis_router
 from app.api.voice import router as voice_router
+from app.api.files import router as files_router
+from app.api.skills import router as skills_router
+from app.api.remote import router as remote_router
+from app.api.email_notifier import router as email_router
 
 
 @asynccontextmanager
@@ -75,6 +79,10 @@ app.include_router(research_router)
 app.include_router(actions_router)
 app.include_router(free_apis_router)
 app.include_router(voice_router)
+app.include_router(files_router)
+app.include_router(skills_router)
+app.include_router(remote_router)
+app.include_router(email_router)
 
 
 @app.get("/")

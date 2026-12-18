@@ -1,9 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Eye, FolderOpen, Globe, Monitor, Plus, RefreshCw, RotateCcw, ShieldCheck, Terminal, Trash2, Zap } from 'lucide-react';
+import { CheckCircle2, Clock, Eye, FolderOpen, Globe, Monitor, Play, Plus, RefreshCw, RotateCcw, ShieldCheck, Sparkles, Terminal, Trash2, Zap } from 'lucide-react';
 import { api } from '../../services/api';
-import { CustomAllowlistApp, DesktopInspectResponse, DesktopWindowInfo, FileUndoBatch, Level2ActionLog } from '../../types';
+import { emitNexusToast } from '../common/ToastStack';
+import {
+  ActivityTimelineItem,
+  CustomAllowlistApp,
+  DesktopInspectResponse,
+  DesktopWindowInfo,
+  FileUndoBatch,
+  Level2ActionLog,
+  RoutineSuggestionItem,
+  SavedRoutineItem,
+} from '../../types';
 
 export const ActionLogView: React.FC = () => {
+  const [timeline, setTimeline] = useState<ActivityTimelineItem[]>([]);
   const [logs, setLogs] = useState<Level2ActionLog[]>([]);
   const [undoBatches, setUndoBatches] = useState<FileUndoBatch[]>([]);
   const [desktopWindows, setDesktopWindows] = useState<DesktopWindowInfo[]>([]);
@@ -21,22 +32,98 @@ export const ActionLogView: React.FC = () => {
   });
   const [loading, setLoading] = useState(false);
   const [customNotice, setCustomNotice] = useState<string | null>(null);
+  const [undoingId, setUndoingId] = useState<number | null>(null);
+  const [routines, setRoutines] = useState<SavedRoutineItem[]>([]);
+  const [routineSuggestions, setRoutineSuggestions] = useState<RoutineSuggestionItem[]>([]);
+  const [runningRoutineId, setRunningRoutineId] = useState<string | null>(null);
 
   const refreshAll = async () => {
     setLoading(true);
     try {
-      const [l, a, u, w] = await Promise.all([
+      const [tl, l, a, u, w, rt] = await Promise.all([
+        api.actions.timeline(100),
         api.actions.logs(100),
         api.actions.allowlist(),
         api.actions.undoBatches(20),
         api.actions.desktopWindows(25),
+        api.actions.routines(),
       ]);
+      setTimeline(tl);
       setLogs(l);
       setAllowlist(a);
       setUndoBatches(u);
       setDesktopWindows(w);
+      setRoutines(rt?.routines || []);
+      setRoutineSuggestions(rt?.suggestions || []);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const handleApproveSuggestion = async (s: RoutineSuggestionItem) => {
+    setCustomNotice(null);
+    try {
+      await api.actions.approveRoutine({
+        name: s.name,
+        steps: s.steps,
+        time_bucket: s.time_bucket,
+        pattern_key: s.pattern_key,
+      });
+      setCustomNotice(`Approved routine "${s.name}".`);
+      emitNexusToast({ title: 'Routine approved', detail: s.name, tone: 'success' });
+      await refreshAll();
+    } catch (err: any) {
+      const msg = err?.message || 'Could not approve routine.';
+      setCustomNotice(msg);
+      emitNexusToast({ title: 'Routine approval failed', detail: msg, tone: 'error' });
+    }
+  };
+
+  const handleDismissSuggestion = async (s: RoutineSuggestionItem) => {
+    try {
+      await api.actions.dismissRoutine(s.pattern_key, s.name, s.time_bucket);
+      await refreshAll();
+    } catch (_) {}
+  };
+
+  const handleRunRoutine = async (r: SavedRoutineItem) => {
+    setCustomNotice(null);
+    setRunningRoutineId(r.id);
+    try {
+      const res = await api.actions.runRoutine(r.id);
+      setCustomNotice(res.reply);
+      emitNexusToast({ title: `Routine ran: ${r.name}`, detail: res.reply, tone: 'success' });
+      await refreshAll();
+    } catch (err: any) {
+      const msg = err?.message || 'Could not run routine.';
+      setCustomNotice(msg);
+      emitNexusToast({ title: 'Routine failed', detail: msg, tone: 'error' });
+    } finally {
+      setRunningRoutineId(null);
+    }
+  };
+
+  const handleDeleteRoutine = async (id: string) => {
+    try {
+      await api.actions.deleteRoutine(id);
+      await refreshAll();
+    } catch (_) {}
+  };
+
+  const handleUndoTimeline = async (eventId: number) => {
+    setCustomNotice(null);
+    setUndoingId(eventId);
+    try {
+      const res = await api.actions.undoTimelineEvent(eventId);
+      setCustomNotice(res.reply);
+      emitNexusToast({ title: 'Action undone', detail: res.reply, tone: 'info' });
+      await refreshAll();
+    } catch (err: any) {
+      const msg = err?.message || 'Could not undo this action.';
+      setCustomNotice(msg);
+      emitNexusToast({ title: 'Undo unavailable', detail: msg, tone: 'warning' });
+    } finally {
+      setUndoingId(null);
     }
   };
 
@@ -55,9 +142,12 @@ export const ActionLogView: React.FC = () => {
     try {
       const res = await api.actions.undoBatch(batchId);
       setCustomNotice(res.reply);
+      emitNexusToast({ title: 'File batch restored', detail: res.reply, tone: 'info' });
       await refreshAll();
     } catch (err: any) {
-      setCustomNotice(err?.message || 'Could not undo batch.');
+      const msg = err?.message || 'Could not undo batch.';
+      setCustomNotice(msg);
+      emitNexusToast({ title: 'Batch undo failed', detail: msg, tone: 'error' });
     }
   };
 
@@ -76,6 +166,7 @@ export const ActionLogView: React.FC = () => {
     try {
       const saved = await api.actions.addCustomApp(picked.displayName || 'Custom App', picked.executablePath);
       setCustomNotice(`Added "${saved.display_name}" to allowlist.`);
+      emitNexusToast({ title: 'App added to allowlist', detail: saved.display_name, tone: 'success' });
       await refreshAll();
     } catch (err: any) {
       setCustomNotice(err.message || 'Could not add custom application.');
@@ -126,6 +217,165 @@ export const ActionLogView: React.FC = () => {
             <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
             <span>Refresh</span>
           </button>
+        </div>
+
+        {/* Batch 8: Timeline-Mined One-Click Routines */}
+        <div className="vision-pill rounded-3xl p-5 space-y-3 nx-reveal" style={{ '--nx-delay': '40ms' } as React.CSSProperties}>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-xs font-semibold text-spatial-ink">
+              <Sparkles className="w-4 h-4 text-spatial-teal" />
+              <span>One-Click Routines (From Activity Timeline Only)</span>
+            </div>
+            <span className="text-[11px] text-spatial-muted">
+              Suggested from repeated NEXUS actions · Never runs without your click
+            </span>
+          </div>
+
+          {routineSuggestions.length > 0 && (
+            <div className="space-y-2">
+              <span className="text-[10.5px] font-semibold uppercase tracking-wider text-spatial-amber block">
+                Suggested Patterns ({routineSuggestions.length})
+              </span>
+              {routineSuggestions.map((s) => (
+                <div
+                  key={s.pattern_key}
+                  className="rounded-2xl bg-amber-500/10 border border-amber-500/25 p-3 flex flex-wrap items-center justify-between gap-3 text-xs"
+                >
+                  <div className="min-w-0">
+                    <div className="font-semibold text-spatial-ink">{s.name}</div>
+                    <div className="text-[11px] text-spatial-muted">
+                      Seen {s.days_observed} days ({s.time_bucket}) · Steps: {s.steps.map((st) => st.display).join(' -> ')}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => void handleDismissSuggestion(s)}
+                      className="px-3 py-1 rounded-full vision-field text-[11px] text-spatial-muted hover:text-spatial-ink"
+                    >
+                      Dismiss
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleApproveSuggestion(s)}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/30 text-spatial-green text-[11px] font-semibold"
+                    >
+                      <CheckCircle2 className="w-3 h-3" />
+                      <span>Approve Routine</span>
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {routines.length === 0 ? (
+            <div className="text-xs text-spatial-muted">
+              No saved routines yet. When you repeat apps or folders across days, NEXUS suggests an allowlisted one-click routine here.
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 gap-2.5">
+              {routines.map((r) => (
+                <div key={r.id} className="vision-field rounded-2xl p-3 flex items-center justify-between gap-2.5 text-xs">
+                  <div className="min-w-0">
+                    <div className="font-semibold text-spatial-ink truncate">{r.name}</div>
+                    <div className="text-[10.5px] text-spatial-muted truncate">
+                      {r.steps.map((st) => st.display).join(' + ')} · Runs: {r.run_count}
+                    </div>
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <button
+                      type="button"
+                      disabled={runningRoutineId === r.id}
+                      onClick={() => void handleRunRoutine(r)}
+                      className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-spatial-ink text-spatial-inv text-[11px] font-semibold hover:opacity-90 disabled:opacity-50"
+                    >
+                      <Play className="w-3 h-3" />
+                      <span>{runningRoutineId === r.id ? 'Running...' : 'Run'}</span>
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDeleteRoutine(r.id)}
+                      className="p-1 text-spatial-muted hover:text-spatial-red"
+                      title="Delete routine"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        {/* Unified Activity Timeline (Undoable / Can't undo) */}
+        <div className="vision-pill rounded-3xl overflow-hidden nx-reveal" style={{ '--nx-delay': '90ms' } as React.CSSProperties}>
+          <div className="px-5 py-3 border-b border-black/10 dark:border-white/10 flex flex-wrap items-center justify-between gap-2 text-xs text-spatial-muted">
+            <span className="font-semibold text-spatial-ink flex items-center gap-1.5">
+              <Clock className="w-4 h-4 text-spatial-teal" />
+              Activity Timeline ({timeline.length})
+            </span>
+            <span className="text-[11px] font-medium text-spatial-green">
+              Undoable / Can&apos;t undo per action · Bounded retention
+            </span>
+          </div>
+
+          {timeline.length === 0 ? (
+            <div className="p-6 text-center text-xs text-spatial-muted">
+              No timeline events recorded yet. Actions you trigger in Chat, Memory, Projects, or Research appear here.
+            </div>
+          ) : (
+            <div className="divide-y divide-black/10 dark:divide-white/10 max-h-80 overflow-y-auto">
+              {timeline.map((item, idx) => (
+                <div
+                  key={item.id}
+                  className="px-5 py-2.5 flex flex-wrap items-center justify-between gap-3 text-xs nx-reveal"
+                  style={{ '--nx-delay': `${Math.min(idx, 5) * 60}ms` } as React.CSSProperties}
+                >
+                  <div className="flex items-center gap-2.5 min-w-0 flex-1">
+                    <span
+                      className={`text-[10px] font-mono uppercase px-2.5 py-0.5 rounded-full border shrink-0 font-semibold ${
+                        item.action === 'rejected'
+                          ? 'bg-red-500/10 text-spatial-red border-red-500/25'
+                          : 'bg-sky-500/10 text-spatial-teal border-sky-500/25'
+                      }`}
+                    >
+                      {item.action}
+                    </span>
+                    <div className="min-w-0">
+                      <div className="font-mono text-spatial-ink truncate">{item.target}</div>
+                      <div className="text-[11px] text-spatial-muted truncate">{item.result}</div>
+                    </div>
+                  </div>
+
+                  <div className="flex items-center gap-2.5 shrink-0 text-[11px]">
+                    <span className="font-mono text-spatial-muted hidden sm:inline">{item.created_at}</span>
+                    {item.undoable ? (
+                      <button
+                        type="button"
+                        disabled={undoingId === item.id}
+                        onClick={() => void handleUndoTimeline(item.id)}
+                        className="inline-flex items-center gap-1 px-3 py-1 rounded-full bg-amber-500/15 hover:bg-amber-500/25 border border-amber-500/30 text-spatial-amber font-semibold disabled:opacity-50"
+                      >
+                        <RotateCcw className="w-3 h-3" />
+                        <span>{undoingId === item.id ? 'Undoing...' : 'Undoable · Undo'}</span>
+                      </button>
+                    ) : (
+                      <span
+                        className={`px-2.5 py-0.5 rounded-full font-medium border ${
+                          item.undo_label === 'Undone'
+                            ? 'bg-emerald-500/10 border-emerald-500/25 text-spatial-green'
+                            : 'vision-field text-spatial-muted'
+                        }`}
+                      >
+                        {item.undo_label}
+                      </span>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
 
         {/* Code-defined Allowlist Summary */}
@@ -307,8 +557,12 @@ export const ActionLogView: React.FC = () => {
             </div>
           ) : (
             <div className="divide-y divide-black/10 dark:divide-white/10 max-h-56 overflow-y-auto">
-              {undoBatches.map((b) => (
-                <div key={b.batch_id} className="px-5 py-2.5 flex items-center justify-between gap-4 text-xs">
+              {undoBatches.map((b, idx) => (
+                <div
+                  key={b.batch_id}
+                  className="px-5 py-2.5 flex items-center justify-between gap-4 text-xs nx-reveal"
+                  style={{ '--nx-delay': `${Math.min(idx, 4) * 60}ms` } as React.CSSProperties}
+                >
                   <div className="min-w-0">
                     <div className="text-spatial-ink font-medium truncate">{b.batch_label}</div>
                     <div className="text-[11px] text-spatial-muted font-mono">
@@ -352,8 +606,12 @@ export const ActionLogView: React.FC = () => {
             </div>
           ) : (
             <div className="divide-y divide-black/10 dark:divide-white/10 max-h-96 overflow-y-auto">
-              {logs.map((row) => (
-                <div key={row.id} className="px-5 py-2.5 flex items-center justify-between gap-4 text-xs">
+              {logs.map((row, idx) => (
+                <div
+                  key={row.id}
+                  className="px-5 py-2.5 flex items-center justify-between gap-4 text-xs nx-reveal"
+                  style={{ '--nx-delay': `${Math.min(idx, 5) * 60}ms` } as React.CSSProperties}
+                >
                   <div className="flex items-center gap-2.5 min-w-0">
                     <span
                       className={`text-[10px] font-mono uppercase px-2.5 py-0.5 rounded-full border shrink-0 font-semibold ${

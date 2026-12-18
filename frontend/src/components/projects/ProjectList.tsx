@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import {
   ArrowRight,
   CheckCircle2,
+  Clipboard,
   Code2,
   Compass,
   FileCode2,
@@ -18,12 +19,14 @@ import {
 } from 'lucide-react';
 import { api } from '../../services/api';
 import {
+  ClipboardExplainResponse,
   Project,
   ProjectAdvisorResponse,
   WorkspaceFileEntry,
   WorkspaceFileReadResponse,
   WorkspaceIntelligenceResponse
 } from '../../types';
+import { FileFinderOrganizerCard } from './FileFinderOrganizerCard';
 
 interface ProjectListProps {
   onSelectProject: (p: Project) => void;
@@ -69,6 +72,8 @@ export const ProjectList: React.FC<ProjectListProps> = ({
   const [codeQuestion, setCodeQuestion] = useState('');
   const [folderError, setFolderError] = useState<string | null>(null);
   const [loadingFolder, setLoadingFolder] = useState(false);
+  const [clipboardDiagnosis, setClipboardDiagnosis] = useState<ClipboardExplainResponse | null>(null);
+  const [explainingClipboard, setExplainingClipboard] = useState(false);
 
   const loadProjects = async () => {
     const list = await api.projects.list();
@@ -119,6 +124,29 @@ export const ProjectList: React.FC<ProjectListProps> = ({
       setIntelligence(intel);
     } catch (err: any) {
       setFolderError(err.message || 'Code search failed.');
+    }
+  };
+
+  const handleExplainClipboardError = async () => {
+    setFolderError(null);
+    setExplainingClipboard(true);
+    try {
+      let clipText = '';
+      if (window.nexusAPI?.system?.readClipboardText) {
+        clipText = await window.nexusAPI.system.readClipboardText();
+      } else if (navigator.clipboard?.readText) {
+        clipText = await navigator.clipboard.readText();
+      }
+      if (!clipText || !clipText.trim()) {
+        setFolderError('Clipboard is empty. Copy an error or stack trace first.');
+        return;
+      }
+      const diag = await api.workspace.explainClipboard(clipText.trim(), folderPath || undefined, false);
+      setClipboardDiagnosis(diag);
+    } catch (err: any) {
+      setFolderError(err?.message || 'Could not explain clipboard error.');
+    } finally {
+      setExplainingClipboard(false);
     }
   };
 
@@ -522,12 +550,24 @@ export const ProjectList: React.FC<ProjectListProps> = ({
           )}
         </div>
 
+        {/* Batch 3: Safe File Finder & Organizer */}
+        <FileFinderOrganizerCard />
+
         {/* Read-Only Folder Code Helper */}
         <div className="vision-pill rounded-3xl p-5 space-y-3.5">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <Code2 className="w-4 h-4 text-spatial-teal" />
               <h2 className="text-sm font-semibold text-spatial-ink">Read-Only Project Folder Helper</h2>
+              <button
+                type="button"
+                onClick={() => void handleExplainClipboardError()}
+                disabled={explainingClipboard}
+                className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full vision-field hover:bg-black/[0.06] dark:hover:bg-white/[0.08] text-[11px] font-medium text-spatial-ink disabled:opacity-50"
+              >
+                <Clipboard className="w-3 h-3 text-spatial-teal" />
+                <span>{explainingClipboard ? 'Parsing...' : 'Explain Clipboard Error'}</span>
+              </button>
             </div>
 
             <div className="flex items-center gap-2 flex-1 max-w-lg">
@@ -563,6 +603,36 @@ export const ProjectList: React.FC<ProjectListProps> = ({
             <p className="text-xs text-spatial-red bg-red-500/10 border border-red-500/25 rounded-2xl px-3.5 py-2">
               {folderError}
             </p>
+          )}
+
+          {clipboardDiagnosis && (
+            <div className="rounded-2xl vision-field p-3.5 space-y-2 border border-amber-500/25">
+              <div className="flex items-center justify-between gap-2">
+                <span className="text-xs font-semibold text-spatial-amber">{clipboardDiagnosis.headline}</span>
+                <button
+                  type="button"
+                  onClick={() => setClipboardDiagnosis(null)}
+                  className="p-1 text-spatial-muted hover:text-spatial-ink"
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </div>
+              {clipboardDiagnosis.suggestions.map((s, idx) => (
+                <p key={idx} className="text-[11.5px] text-spatial-ink/90">{s}</p>
+              ))}
+              {clipboardDiagnosis.locations.length > 0 && (
+                <div className="space-y-1.5 pt-1">
+                  {clipboardDiagnosis.locations.map((loc, idx) => (
+                    <div key={`${loc.path}-${loc.line}-${idx}`} className="rounded-xl bg-black/[0.04] dark:bg-white/[0.05] p-2 text-[11px] font-mono">
+                      <div className="text-spatial-teal font-semibold">{loc.path}:{loc.line}</div>
+                      {loc.snippet && (
+                        <pre className="mt-1 text-[10.5px] text-spatial-muted whitespace-pre-wrap">{loc.snippet}</pre>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+            </div>
           )}
 
           {intelligence && (
@@ -612,6 +682,29 @@ export const ProjectList: React.FC<ProjectListProps> = ({
                       <span className="truncate text-spatial-muted">{m.snippet}</span>
                     </button>
                   ))}
+                </div>
+              )}
+
+              {intelligence.symbols && intelligence.symbols.length > 0 && (
+                <div className="space-y-1">
+                  <span className="text-[10.5px] font-semibold uppercase tracking-wider text-spatial-muted block">
+                    Indexed Functions &amp; Classes ({intelligence.symbols.length})
+                  </span>
+                  <div className="flex flex-wrap gap-1.5 max-h-24 overflow-y-auto">
+                    {intelligence.symbols.map((sym, idx) => (
+                      <button
+                        key={`${sym.path}-${sym.line}-${sym.symbol}-${idx}`}
+                        type="button"
+                        onClick={() => void handleSelectFile(sym.path)}
+                        className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-black/[0.05] dark:bg-white/[0.07] hover:bg-black/[0.10] dark:hover:bg-white/[0.12] text-[10.5px] font-mono text-spatial-ink"
+                        title={`${sym.path}:${sym.line}`}
+                      >
+                        <span className="text-spatial-teal">{sym.kind}</span>
+                        <span>{sym.symbol}</span>
+                        <span className="text-spatial-muted">:{sym.line}</span>
+                      </button>
+                    ))}
+                  </div>
                 </div>
               )}
 

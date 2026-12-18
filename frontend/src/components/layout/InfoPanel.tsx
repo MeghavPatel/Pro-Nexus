@@ -81,10 +81,10 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
             </div>
             <div className="w-full h-1.5 bg-[var(--spatial-soft)] rounded-full overflow-hidden">
               <div
-                className={`h-full transition-all duration-300 ${
+                className={`h-full w-full nx-bar-grow-x ${
                   metrics.cpu_percent > 80 ? 'bg-spatial-red-fill' : 'bg-spatial-teal'
                 }`}
-                style={{ width: `${Math.min(100, metrics.cpu_percent)}%` }}
+                style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, metrics.cpu_percent / 100))})` }}
               />
             </div>
           </div>
@@ -98,8 +98,8 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
             </div>
             <div className="w-full h-1.5 bg-[var(--spatial-soft)] rounded-full overflow-hidden">
               <div
-                className="h-full bg-spatial-green transition-all duration-300"
-                style={{ width: `${metrics.ram_load_percent}%` }}
+                className="h-full w-full bg-spatial-green nx-bar-grow-x"
+                style={{ transform: `scaleX(${Math.max(0.02, Math.min(1, metrics.ram_load_percent / 100))})` }}
               />
             </div>
           </div>
@@ -132,7 +132,7 @@ export const InfoPanel: React.FC<InfoPanelProps> = ({
           </div>
           {activeTask ? (
             <div className="flex items-center gap-2 text-xs text-spatial-teal font-medium">
-              <span className="w-2 h-2 rounded-full bg-spatial-teal animate-ping" />
+              <span className="w-2 h-2 rounded-full bg-spatial-teal" />
               <span className="truncate">{activeTask}</span>
             </div>
           ) : (

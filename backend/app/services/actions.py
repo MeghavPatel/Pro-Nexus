@@ -31,6 +31,7 @@ from pydantic import BaseModel, Field
 
 from app.db.database import get_db_cursor, get_setting, set_setting
 from app.services.ai.factory import AIProviderFactory
+from app.services.timeline import mark_timeline_undone, record_timeline_event
 from app.services.desktop_agent import (
     UIAAccessDeniedError,
     execute_organize_plan,
@@ -119,6 +120,48 @@ APP_ALLOWLIST: Dict[str, Dict[str, Any]] = {
         "candidates": [r"C:\Windows\explorer.exe"],
         "which": ["explorer.exe", "explorer"],
     },
+    "camera": {
+        "display": "Camera",
+        "reg_key": None,
+        "candidates": [],
+        "which": [],
+        "apps_folder_id": "Microsoft.WindowsCamera_8wekyb3d8bbwe!App",
+    },
+    "settings": {
+        "display": "Settings",
+        "reg_key": None,
+        "candidates": [],
+        "which": [],
+        "apps_folder_id": "windows.immersivecontrolpanel_cw5n1h2txyewy!microsoft.windows.immersivecontrolpanel",
+    },
+    "clock": {
+        "display": "Clock",
+        "reg_key": None,
+        "candidates": [],
+        "which": [],
+        "apps_folder_id": "Microsoft.WindowsAlarms_8wekyb3d8bbwe!App",
+    },
+    "paint": {
+        "display": "Paint",
+        "reg_key": "mspaint.exe",
+        "candidates": [r"C:\Windows\System32\mspaint.exe"],
+        "which": ["mspaint.exe"],
+        "apps_folder_id": "Microsoft.Paint_8wekyb3d8bbwe!App",
+    },
+    "snipping tool": {
+        "display": "Snipping Tool",
+        "reg_key": None,
+        "candidates": [],
+        "which": [],
+        "apps_folder_id": "Microsoft.ScreenSketch_8wekyb3d8bbwe!App",
+    },
+    "terminal": {
+        "display": "Terminal",
+        "reg_key": "wt.exe",
+        "candidates": [],
+        "which": ["wt.exe", "wt"],
+        "apps_folder_id": "Microsoft.WindowsTerminal_8wekyb3d8bbwe!App",
+    },
 }
 
 APP_ALIASES: Dict[str, str] = {
@@ -139,6 +182,27 @@ APP_ALIASES: Dict[str, str] = {
     "file explorer": "file explorer",
     "explorer": "file explorer",
     "files": "file explorer",
+    "camera": "camera",
+    "cam": "camera",
+    "webcam": "camera",
+    "windows camera": "camera",
+    "settings": "settings",
+    "windows settings": "settings",
+    "pc settings": "settings",
+    "clock": "clock",
+    "alarm": "clock",
+    "alarms": "clock",
+    "timer": "clock",
+    "paint": "paint",
+    "mspaint": "paint",
+    "ms paint": "paint",
+    "snipping tool": "snipping tool",
+    "snipping": "snipping tool",
+    "screenshot": "snipping tool",
+    "screen sketch": "snipping tool",
+    "terminal": "terminal",
+    "windows terminal": "terminal",
+    "wt": "terminal",
 }
 
 ALLOWED_FOLDERS: Dict[str, Tuple[str, Path]] = {
@@ -163,7 +227,7 @@ _POLITE_PREFIX_RE = re.compile(
     re.IGNORECASE,
 )
 _SHELL_OR_PATH_RE = re.compile(
-    r"([a-zA-Z]:[/\\]|\\\\|&&|\|\||[;|`]|\$\(|\.(?:exe|bat|cmd|ps1|vbs|msi)\b)",
+    r"((?:^|[^a-zA-Z])[a-zA-Z]:[/\\]|\\\\|&&|\|\||[;|`]|\$\(|\.(?:exe|bat|cmd|ps1|vbs|msi)\b)",
     re.IGNORECASE,
 )
 _DOMAIN_OR_URL_RE = re.compile(
@@ -171,7 +235,7 @@ _DOMAIN_OR_URL_RE = re.compile(
     re.IGNORECASE,
 )
 _ACTION_VERBS = (
-    "open", "launch", "start", "run", "play", "search", "google", "kholo", "chalao",
+    "open", "launch", "start", "run", "play", "watch", "search", "google", "kholo", "chalao",
     "chalu", "type", "click", "delete", "remove", "send", "mail", "email", "press",
 )
 _CLAUSE_SPLIT_RE = re.compile(
@@ -306,7 +370,16 @@ def add_custom_allowlist_app(
                 (row_id, app_key, clean_disp, str(resolved), json.dumps(alias_list)),
             )
 
-    record_action_log("open_app", clean_disp, f"allowlisted: {resolved.name}")
+    record_action_log("open_app", clean_disp, f"allowlisted: {resolved.name}", emit_timeline=False)
+    record_timeline_event(
+        event_type="allowlist_add",
+        action="allowlist_add",
+        target=clean_disp,
+        result=f"Added {resolved.name}",
+        undoable=True,
+        undo_kind="allowlist_custom",
+        undo_ref=row_id,
+    )
     return {
         "id": row_id,
         "app_key": app_key,
@@ -319,7 +392,10 @@ def add_custom_allowlist_app(
 def delete_custom_allowlist_app(app_id: str) -> bool:
     with get_db_cursor() as cursor:
         cursor.execute("DELETE FROM action_allowlist WHERE id = ?", (app_id,))
-        return cursor.rowcount > 0
+        deleted = cursor.rowcount > 0
+    if deleted:
+        mark_timeline_undone("allowlist_custom", app_id)
+    return deleted
 
 
 def _get_effective_app_catalog() -> Tuple[Dict[str, Dict[str, Any]], Dict[str, str]]:
@@ -360,6 +436,12 @@ def resolve_allowlisted_app_executable(app_key: str) -> Optional[str]:
         found = shutil.which(name)
         if found:
             return found
+    if spec.get("apps_folder_id"):
+        if os.name == "nt":
+            explorer = shutil.which("explorer.exe") or r"C:\Windows\explorer.exe"
+            if Path(explorer).is_file():
+                return explorer
+        return r"C:\Windows\explorer.exe" if os.name == "nt" else None
     return None
 
 
@@ -454,7 +536,11 @@ def _launch_process_safely(argv: List[str]) -> Any:
     return subprocess.Popen(argv, **kwargs)
 
 
-def _verify_launched_process(proc: Any, display_name: str) -> Optional[str]:
+def _verify_launched_process(
+    proc: Any,
+    display_name: str,
+    allow_explorer_handoff: bool = False,
+) -> Optional[str]:
     """Post-action verifier: fail honestly if a launched child exits immediately with non-zero code."""
     if proc is None:
         return None
@@ -465,6 +551,8 @@ def _verify_launched_process(proc: Any, display_name: str) -> Optional[str]:
         time.sleep(0.06)
     rc = poll_fn()
     if isinstance(rc, int) and not isinstance(rc, bool) and rc != 0:
+        if allow_explorer_handoff and rc == 1:
+            return None
         return f"Could not open {display_name}: process exited immediately with code {rc}."
     return None
 
@@ -545,22 +633,42 @@ def _extract_clause_action_target(clause: str) -> Tuple[Optional[str], Optional[
         return None, None
     low = raw.lower()
 
-    # Online YouTube channel / play intents ("open mrbeast youtube channel and play it", "play lofi on youtube")
+    # Explicit YouTube URL embedded in a phrasing ("open https://youtu.be/... in youtube")
+    url_in_yt = re.search(r"(https?://(?:www\.|m\.)?(?:youtube\.com|youtu\.be)/[^\s]+)", raw, flags=re.IGNORECASE)
+    if url_in_yt:
+        return ("open", url_in_yt.group(1).strip())
+
+    # Online YouTube channel / video / play / watch intents:
+    # - "open mrbeast youtube channel and play it"
+    # - "open lofi beats video in youtube" / "open python tutorial on yt"
+    # - "play lofi on youtube" / "watch python tutorial in youtube"
+    # - "open youtube and play lofi" / "open youtube play lofi"
     m_yt_chan = re.match(
-        r"^(?:please\s+|zara\s+)?(?:open|launch|start|play|chalao)?\s*(.+?)\s+youtube\s+channel(?:\s+(?:and\s+)?play(?:\s+it)?)?$",
+        r"^(?:please\s+|zara\s+)?(?:open|launch|start|play|watch|chalao)?\s*(.+?)\s+youtube\s+channel(?:\s+(?:and\s+)?play(?:\s+it)?)?$",
         raw,
         flags=re.IGNORECASE,
     )
     if m_yt_chan and m_yt_chan.group(1).strip():
         return ("play_yt", m_yt_chan.group(1).strip())
 
+    m_yt_open_first = re.match(
+        r"^(?:please\s+|zara\s+)?(?:open|launch)\s+(?:youtube|yt)\s+(?:(?:and|then)\s+)?(?:play|watch|search|chalao)\s+(.+)$",
+        raw,
+        flags=re.IGNORECASE,
+    )
+    if m_yt_open_first and m_yt_open_first.group(1).strip():
+        return ("play_yt", m_yt_open_first.group(1).strip())
+
     m_yt_play = re.match(
-        r"^(?:please\s+|zara\s+)?(?:play|chalao)\s+(.+?)\s+(?:on\s+youtube|youtube(?:\s+pe|\s+par)?)$",
+        r"^(?:please\s+|zara\s+)?(?:open|play|watch|chalao)\s+(.+?)\s+(?:(?:on|in)\s+(?:youtube|yt)|(?:youtube|yt)\s+(?:pe|par))(?:\s+(?:please|karo|now))?$",
         raw,
         flags=re.IGNORECASE,
     )
     if m_yt_play and m_yt_play.group(1).strip():
-        return ("play_yt", m_yt_play.group(1).strip())
+        q = re.sub(r"\s+(?:video|videos|song|songs)$", "", m_yt_play.group(1).strip(), flags=re.IGNORECASE).strip()
+        if not q or re.match(r"^(?:this|that|it|a|the|some)?(?:\s+(?:video|song|clip|one))?$", q, flags=re.IGNORECASE):
+            return ("yt_missing_query", q or "this video")
+        return ("play_yt", q)
 
     # Search imperatives
     m_search = re.match(
@@ -633,6 +741,16 @@ def _resolve_single_clause(clause: str) -> Dict[str, Any]:
             "kind": "rejected",
             "target": raw_target[:120],
             "reply": "Direct file paths and shell commands are not allowed. Use an allowed app or folder name.",
+        }
+
+    if verb == "yt_missing_query":
+        return {
+            "kind": "rejected",
+            "target": "youtube_video",
+            "reply": (
+                "Tell me which YouTube video to open or paste its https://youtube.com link "
+                "(for example: 'open lofi beats on youtube')."
+            ),
         }
 
     if verb == "play_yt":
@@ -829,7 +947,12 @@ def _resolve_single_clause(clause: str) -> Dict[str, Any]:
     return {"kind": "unmatched", "raw": raw}
 
 
-def record_action_log(action: str, target: str, result: str) -> Optional[Dict[str, Any]]:
+def record_action_log(
+    action: str,
+    target: str,
+    result: str,
+    emit_timeline: bool = True,
+) -> Optional[Dict[str, Any]]:
     with get_db_cursor() as cursor:
         cursor.execute(
             "INSERT INTO action_logs (action, target, result) VALUES (?, ?, ?)",
@@ -845,6 +968,14 @@ def record_action_log(action: str, target: str, result: str) -> Optional[Dict[st
             (new_id,),
         )
         row = cursor.fetchone()
+    if emit_timeline:
+        record_timeline_event(
+            event_type=f"action_{action}",
+            action=action,
+            target=target,
+            result=result,
+            undoable=False,
+        )
     return dict(row) if row else None
 
 
@@ -896,9 +1027,15 @@ def _execute_validated_steps(steps: List[Dict[str, Any]]) -> Tuple[bool, List[st
                     return False, [msg], logs
                 if browser_step is not None and step is browser_step and paired_urls:
                     proc = _launch_process_safely([exe, *paired_urls])
+                elif spec.get("apps_folder_id") and Path(exe).name.lower() == "explorer.exe":
+                    proc = _launch_process_safely([exe, f"shell:AppsFolder\\{spec['apps_folder_id']}"])
                 else:
                     proc = _launch_process_safely([exe])
-                verify_err = _verify_launched_process(proc, spec["display"])
+                verify_err = _verify_launched_process(
+                    proc,
+                    spec["display"],
+                    allow_explorer_handoff=bool(spec.get("apps_folder_id")),
+                )
                 if verify_err:
                     log = record_action_log(action, target, f"failed: {verify_err}")
                     if log:
@@ -1275,7 +1412,11 @@ async def route_level2_message(message: str, input_source: str = "unknown") -> D
     if uia_intent is not None:
         return uia_intent
 
-    clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(raw_cmd) if c and c.strip()]
+    # Keep 'open youtube and play <query>' together as a single online YouTube intent
+    if re.match(r"^(?:open|launch)\s+(?:youtube|yt)\s+(?:(?:and|then)\s+)?(?:play|watch|search|chalao)\s+.+$", raw_cmd, flags=re.IGNORECASE):
+        clauses = [raw_cmd]
+    else:
+        clauses = [c.strip() for c in _CLAUSE_SPLIT_RE.split(raw_cmd) if c and c.strip()]
     resolved_clauses = [_resolve_single_clause(c) for c in clauses]
 
     # Single-clause rejections / unsupported app / typo confirmation

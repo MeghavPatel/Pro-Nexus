@@ -59,6 +59,26 @@ class UIAAccessDeniedError(ValueError):
     """Raised when a target window is missing, non-allowlisted, elevated, or rebound."""
 
 
+def is_windows_session_unlocked() -> Tuple[bool, str]:
+    """
+    Check whether the interactive Windows desktop session is unlocked.
+    Desktop clicking cannot automate controls on a locked/UAC screen.
+    """
+    if os.name != "nt":
+        return True, "Non-Windows session active."
+    try:
+        import ctypes
+
+        user32 = ctypes.windll.user32
+        hdesk = user32.OpenInputDesktop(0, False, 0x0001)
+        if not hdesk:
+            return False, "Windows desktop session is locked or inaccessible; desktop clicking requires an unlocked session."
+        user32.CloseDesktop(hdesk)
+        return True, "Interactive Windows session is unlocked."
+    except Exception as exc:
+        return False, f"Could not verify unlocked Windows session: {exc}"
+
+
 def _get_allowed_exe_sets() -> Tuple[set[str], set[str]]:
     """Return (allowed_basenames_lower, allowed_resolved_paths_lower)."""
     basenames = set(_BUILTIN_ALLOWLISTED_EXES)
@@ -89,6 +109,15 @@ def _record_uia_log(target: str, result: str, rejected: bool = False) -> None:
             cursor.execute(
                 "DELETE FROM action_logs WHERE id NOT IN (SELECT id FROM action_logs ORDER BY id DESC LIMIT 500)"
             )
+        from app.services.timeline import record_timeline_event
+
+        record_timeline_event(
+            event_type="uia_action",
+            action="rejected" if rejected else "uia_action",
+            target=target,
+            result=result,
+            undoable=False,
+        )
     except Exception:
         pass
 
@@ -426,7 +455,11 @@ def stage_uia_action(
     }
 
 
-def execute_uia_plan(plan_id: str, approved: bool = False) -> Dict[str, Any]:
+def execute_uia_plan(
+    plan_id: str,
+    approved: bool = False,
+    require_unlocked_session: bool = False,
+) -> Dict[str, Any]:
     """Verify HWND+PID+executable binding and execute or cancel a staged UIA plan."""
     plan = _PENDING_UIA_PLANS.pop(plan_id, None)
     if not plan:
@@ -435,6 +468,12 @@ def execute_uia_plan(plan_id: str, approved: bool = False) -> Dict[str, Any]:
     if not approved:
         _record_uia_log(plan["display"], "denied by user", rejected=True)
         return {"executed": False, "mode": "denied", "reply": "Cancelled desktop UI action."}
+
+    if require_unlocked_session:
+        unlocked, lock_msg = is_windows_session_unlocked()
+        if not unlocked:
+            _record_uia_log(plan["display"], lock_msg, rejected=True)
+            return {"executed": False, "mode": "session_locked", "reply": lock_msg}
 
     try:
         res = _perform_uia_action_sync(

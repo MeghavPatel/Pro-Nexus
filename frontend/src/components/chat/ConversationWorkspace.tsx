@@ -148,6 +148,31 @@ const CodeCard: React.FC<{ lang: string; body: string }> = ({ lang, body }) => {
   );
 };
 
+export function getDraftStorageKey(conversationId: string | null): string {
+  return `nexus_unsent_draft:${conversationId || 'new'}`;
+}
+
+export function loadSavedDraft(conversationId: string | null): string {
+  try {
+    if (typeof localStorage === 'undefined') return '';
+    return localStorage.getItem(getDraftStorageKey(conversationId)) || '';
+  } catch {
+    return '';
+  }
+}
+
+export function persistDraft(conversationId: string | null, value: string): void {
+  try {
+    if (typeof localStorage === 'undefined') return;
+    const key = getDraftStorageKey(conversationId);
+    if (value && value.trim()) {
+      localStorage.setItem(key, value);
+    } else {
+      localStorage.removeItem(key);
+    }
+  } catch {}
+}
+
 export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   onStartDiscovery,
   activeProject,
@@ -173,7 +198,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
   onClearExternalPrompt,
 }) => {
   const [messages, setMessages] = useState<Message[]>([]);
-  const [input, setInput] = useState('');
+  const [input, setInput] = useState(() => loadSavedDraft(activeConversationId));
   const [helperMenuOpen, setHelperMenuOpen] = useState(false);
   const [isGenerating, setIsGenerating] = useState(false);
   const [isStopping, setIsStopping] = useState(false);
@@ -270,6 +295,17 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
       cancelled = true;
     };
   }, [activeConversationId]);
+
+  useEffect(() => {
+    const draft = loadSavedDraft(activeConversationId);
+    if (draft) {
+      setInput(draft);
+    }
+  }, [activeConversationId]);
+
+  useEffect(() => {
+    persistDraft(activeConversationId, input);
+  }, [activeConversationId, input]);
 
   useEffect(() => {
     scrollAnchorRef.current?.scrollIntoView({ behavior: 'smooth', block: 'end' });
@@ -401,6 +437,7 @@ export const ConversationWorkspace: React.FC<ConversationWorkspaceProps> = ({
 
     const isDirectUserTyped = overridePrompt === undefined && !nonActionDraftRef.current;
     nonActionDraftRef.current = false;
+    persistDraft(activeConversationId, '');
 
     const isConfirmed = Boolean(confirmedRestrictedModels[selectedModel]);
     const userMsg: Message = {

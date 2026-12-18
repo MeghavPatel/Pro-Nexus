@@ -1,0 +1,583 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; img-src 'self' data:; connect-src http://127.0.0.1:*; style-src 'self' 'unsafe-inline'; script-src 'self';"
+    />
+    <title>NEXUS MINI BLOB</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      html,
+      body {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        overflow: hidden;
+        font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+        color: #f5f3ff;
+        user-select: none;
+        -webkit-font-smoothing: antialiased;
+      }
+      .shell {
+        width: 100%;
+        height: 100%;
+        padding: 4px;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .shell.expanded {
+        align-items: stretch;
+        justify-content: stretch;
+      }
+
+      /* Compact Floating Dark-Glass Orb (84x84 window -> 76x76 visible sphere) */
+      .orb-btn {
+        position: relative;
+        width: 76px;
+        height: 76px;
+        border-radius: 999px;
+        border: 1.5px solid rgba(196, 181, 253, 0.36);
+        background:
+          radial-gradient(circle at 30% 24%, rgba(167, 139, 250, 0.24), transparent 52%),
+          radial-gradient(circle at 50% 42%, rgba(30, 27, 48, 0.94) 0%, rgba(13, 12, 24, 0.96) 72%, rgba(8, 8, 15, 0.98) 100%);
+        box-shadow:
+          inset 0 1px 1px rgba(245, 243, 255, 0.22),
+          inset 0 -8px 16px rgba(139, 92, 246, 0.16),
+          0 6px 18px rgba(8, 7, 16, 0.62);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: grab;
+        flex-shrink: 0;
+        outline: none;
+        transition:
+          transform 220ms cubic-bezier(0.22, 1, 0.36, 1),
+          opacity 220ms ease-out;
+        animation: orb-idle-breathe 4s ease-in-out infinite;
+      }
+      .orb-btn:hover {
+        transform: scale(1.04);
+        border-color: rgba(196, 181, 253, 0.62);
+      }
+      .orb-btn:active,
+      .orb-btn.dragging {
+        cursor: grabbing;
+        transform: scale(0.97);
+      }
+      .orb-btn.listening {
+        border-color: rgba(167, 139, 250, 0.88);
+        animation: orb-active-pulse 520ms ease-in-out infinite alternate;
+      }
+      .orb-btn.thinking {
+        border-color: rgba(196, 181, 253, 0.92);
+      }
+      .orb-btn.speaking {
+        border-color: rgba(167, 243, 208, 0.85);
+        animation: orb-active-pulse 460ms ease-in-out infinite alternate;
+      }
+      .orb-btn.error {
+        border-color: rgba(244, 63, 94, 0.8);
+        animation: none;
+      }
+
+      /* Subtle rim sheen rotating strictly during active thinking/capturing state */
+      .orb-ring {
+        position: absolute;
+        inset: -2px;
+        border-radius: 999px;
+        border: 1.5px solid transparent;
+        border-top-color: rgba(196, 181, 253, 0.85);
+        opacity: 0;
+        pointer-events: none;
+        transition: opacity 200ms ease-out;
+      }
+      .orb-btn.thinking .orb-ring {
+        opacity: 1;
+        animation: orb-think-spin 600ms linear infinite;
+      }
+
+      /* Expressive Animated Eyes */
+      .eyes {
+        display: flex;
+        align-items: center;
+        gap: 10px;
+        transition: transform 140ms ease-out;
+        pointer-events: none;
+      }
+      .eye {
+        width: 8px;
+        height: 13px;
+        border-radius: 999px;
+        background: linear-gradient(180deg, #ffffff 0%, #ddd6fe 100%);
+        box-shadow: 0 0 8px rgba(196, 181, 253, 0.5);
+        transform-origin: center;
+        transition: transform 120ms ease-out, opacity 120ms ease-out;
+      }
+      .orb-btn.compact-mini .eyes {
+        gap: 5px;
+      }
+      .orb-btn.compact-mini .eye {
+        width: 5px;
+        height: 8px;
+      }
+      .eye.blink {
+        transform: scaleY(0.1);
+      }
+      .orb-btn.curious .eye {
+        transform: scaleY(1.12);
+      }
+      .orb-btn.thinking .eye {
+        transform: scaleY(0.62);
+      }
+
+      /* Expanded Compact Dark-Glass Menu / Capture Card */
+      .menu-card {
+        display: none;
+        width: 100%;
+        height: 100%;
+        border-radius: 22px;
+        border: 1px solid rgba(196, 181, 253, 0.28);
+        background:
+          radial-gradient(circle at 18% 0%, rgba(167, 139, 250, 0.14), transparent 55%),
+          rgba(14, 13, 24, 0.95);
+        box-shadow:
+          inset 0 1px 0 rgba(245, 243, 255, 0.16),
+          0 14px 34px rgba(5, 4, 12, 0.68);
+        padding: 10px;
+        flex-direction: column;
+        justify-content: space-between;
+        gap: 8px;
+        animation: menu-enter 220ms cubic-bezier(0.22, 1, 0.36, 1) both;
+      }
+      .shell.expanded > .orb-btn {
+        display: none;
+      }
+      .shell.expanded .menu-card {
+        display: flex;
+      }
+
+      .menu-header {
+        display: flex;
+        align-items: center;
+        gap: 8px;
+        cursor: grab;
+        padding-bottom: 6px;
+        border-bottom: 1px solid rgba(196, 181, 253, 0.14);
+        flex-shrink: 0;
+      }
+      .menu-header:active {
+        cursor: grabbing;
+      }
+      .orb-btn.compact-mini {
+        width: 34px;
+        height: 34px;
+        cursor: pointer;
+        animation: none;
+      }
+      .header-meta {
+        flex: 1;
+        min-width: 0;
+      }
+      .title {
+        font-size: 11.5px;
+        font-weight: 600;
+        color: #f5f3ff;
+        letter-spacing: 0.02em;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .sub {
+        font-size: 10px;
+        color: #c4b5fd;
+        opacity: 0.85;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+      }
+      .collapse-btn {
+        width: 24px;
+        height: 24px;
+        border-radius: 999px;
+        border: 1px solid rgba(196, 181, 253, 0.2);
+        background: rgba(255, 255, 255, 0.06);
+        color: #e9d5ff;
+        font-size: 13px;
+        line-height: 1;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: background 150ms ease, transform 150ms ease;
+      }
+      .collapse-btn:hover {
+        background: rgba(167, 139, 250, 0.2);
+        transform: scale(1.06);
+      }
+
+      .view-panel {
+        display: none;
+        flex: 1;
+        min-height: 0;
+        flex-direction: column;
+        gap: 6px;
+      }
+      .view-panel.active {
+        display: flex;
+      }
+
+      .menu-list {
+        display: flex;
+        flex-direction: column;
+        gap: 5px;
+        flex: 1;
+        justify-content: center;
+      }
+      .menu-item {
+        width: 100%;
+        border: 1px solid rgba(196, 181, 253, 0.14);
+        background: rgba(255, 255, 255, 0.045);
+        color: #f5f3ff;
+        border-radius: 12px;
+        padding: 7px 10px;
+        font-size: 11px;
+        font-weight: 500;
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 8px;
+        cursor: pointer;
+        text-align: left;
+        transition:
+          background 150ms ease,
+          border-color 150ms ease,
+          transform 150ms ease;
+      }
+      .menu-item:hover:not(:disabled) {
+        background: rgba(167, 139, 250, 0.16);
+        border-color: rgba(196, 181, 253, 0.42);
+        transform: translateY(-1px);
+      }
+      .menu-item.primary {
+        background: rgba(167, 139, 250, 0.18);
+        border-color: rgba(196, 181, 253, 0.38);
+        font-weight: 600;
+      }
+      .menu-item.danger:hover:not(:disabled) {
+        background: rgba(244, 63, 94, 0.16);
+        border-color: rgba(244, 63, 94, 0.38);
+        color: #fecdd3;
+      }
+      .menu-item:disabled {
+        opacity: 0.55;
+        cursor: not-allowed;
+      }
+      .menu-tag {
+        font-size: 9.5px;
+        font-family: ui-monospace, SFMono-Regular, Consolas, monospace;
+        color: #c4b5fd;
+        opacity: 0.85;
+        flex-shrink: 0;
+      }
+
+      /* Picker & Preview Controls */
+      .panel-row {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 6px;
+      }
+      .section-label {
+        font-size: 10px;
+        font-weight: 600;
+        letter-spacing: 0.04em;
+        text-transform: uppercase;
+        color: #c4b5fd;
+      }
+      .back-btn {
+        border: 1px solid rgba(196, 181, 253, 0.22);
+        background: rgba(255, 255, 255, 0.05);
+        color: #e9d5ff;
+        border-radius: 999px;
+        padding: 3px 9px;
+        font-size: 10px;
+        cursor: pointer;
+      }
+      .back-btn:hover {
+        background: rgba(167, 139, 250, 0.18);
+      }
+      .source-scroll {
+        flex: 1;
+        min-height: 0;
+        overflow-y: auto;
+        display: flex;
+        flex-direction: column;
+        gap: 4px;
+        padding-right: 2px;
+      }
+      .source-scroll::-webkit-scrollbar {
+        width: 4px;
+      }
+      .source-scroll::-webkit-scrollbar-thumb {
+        background: rgba(196, 181, 253, 0.3);
+        border-radius: 999px;
+      }
+      .source-item {
+        width: 100%;
+        border: 1px solid rgba(196, 181, 253, 0.16);
+        background: rgba(255, 255, 255, 0.04);
+        color: #f5f3ff;
+        border-radius: 10px;
+        padding: 6px 8px;
+        font-size: 10.5px;
+        text-align: left;
+        white-space: nowrap;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        cursor: pointer;
+      }
+      .source-item:hover {
+        background: rgba(167, 139, 250, 0.18);
+        border-color: rgba(196, 181, 253, 0.42);
+      }
+
+      .preview-frame {
+        position: relative;
+        width: 100%;
+        height: 152px;
+        border-radius: 12px;
+        border: 1px solid rgba(196, 181, 253, 0.24);
+        background: rgba(6, 5, 14, 0.85);
+        overflow: hidden;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+      }
+      .preview-frame img {
+        max-width: 100%;
+        max-height: 100%;
+        object-fit: contain;
+        display: block;
+      }
+      .meta-box {
+        font-size: 10px;
+        line-height: 1.35;
+        color: #ddd6fe;
+        background: rgba(255, 255, 255, 0.04);
+        border: 1px solid rgba(196, 181, 253, 0.14);
+        border-radius: 10px;
+        padding: 6px 8px;
+      }
+      .meta-note {
+        color: #a5b4fc;
+        font-size: 9.5px;
+        margin-top: 2px;
+      }
+      .actions-bar {
+        display: grid;
+        grid-template-columns: 1.2fr 1fr 1fr;
+        gap: 6px;
+      }
+      .act-btn {
+        border: 1px solid rgba(196, 181, 253, 0.24);
+        background: rgba(255, 255, 255, 0.06);
+        color: #f5f3ff;
+        border-radius: 10px;
+        padding: 7px 6px;
+        font-size: 10.5px;
+        font-weight: 600;
+        cursor: pointer;
+        text-align: center;
+      }
+      .act-btn.confirm {
+        background: rgba(167, 139, 250, 0.26);
+        border-color: rgba(196, 181, 253, 0.55);
+      }
+      .act-btn.confirmed {
+        background: rgba(16, 185, 129, 0.22);
+        border-color: rgba(52, 211, 153, 0.55);
+        color: #a7f3d0;
+      }
+      .act-btn.danger:hover {
+        background: rgba(244, 63, 94, 0.2);
+        border-color: rgba(244, 63, 94, 0.45);
+        color: #fecdd3;
+      }
+      .notice-banner {
+        font-size: 10px;
+        line-height: 1.35;
+        padding: 6px 8px;
+        border-radius: 10px;
+        border: 1px solid rgba(244, 63, 94, 0.35);
+        background: rgba(244, 63, 94, 0.14);
+        color: #fecdd3;
+        display: none;
+      }
+      .notice-banner.visible {
+        display: block;
+      }
+      .notice-banner.ok {
+        border-color: rgba(52, 211, 153, 0.35);
+        background: rgba(16, 185, 129, 0.14);
+        color: #a7f3d0;
+      }
+
+      html.window-hidden * {
+        animation-play-state: paused !important;
+        transition-duration: 0ms !important;
+      }
+
+      @keyframes orb-idle-breathe {
+        0%, 100% { transform: scale(1); }
+        50% { transform: scale(1.03); }
+      }
+      @keyframes orb-active-pulse {
+        from { transform: scale(0.98); opacity: 0.86; }
+        to { transform: scale(1.04); opacity: 1; }
+      }
+      @keyframes orb-think-spin {
+        from { transform: rotate(0deg); }
+        to { transform: rotate(360deg); }
+      }
+      @keyframes menu-enter {
+        from { opacity: 0; transform: scale(0.96); }
+        to { opacity: 1; transform: scale(1); }
+      }
+
+      @media (prefers-reduced-motion: reduce) {
+        .orb-btn,
+        .orb-btn.listening,
+        .orb-btn.thinking .orb-ring,
+        .orb-btn.speaking,
+        .menu-card {
+          animation: none !important;
+          transition-duration: 1ms !important;
+        }
+        .eyes,
+        .eye,
+        .menu-item,
+        .collapse-btn {
+          transition-duration: 1ms !important;
+        }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="shell" class="shell">
+      <!-- Collapsed 84x84 Compact Dark-Glass Orb -->
+      <button
+        id="orbBtn"
+        class="orb-btn"
+        type="button"
+        title="Click for menu · Double-click for NEXUS Chat · Drag to move"
+        aria-label="NEXUS Floating Mini Blob"
+      >
+        <span class="orb-ring" aria-hidden="true"></span>
+        <span id="eyesWrap" class="eyes">
+          <span class="eye"></span>
+          <span class="eye"></span>
+        </span>
+      </button>
+
+      <!-- Expanded Dark-Glass Menu / Screen Capture Card -->
+      <div id="menuCard" class="menu-card" role="dialog" aria-label="MINI BLOB Menu">
+        <div id="menuHeader" class="menu-header" title="Drag to reposition MINI BLOB">
+          <button
+            id="miniOrbBtn"
+            class="orb-btn compact-mini"
+            type="button"
+            title="Collapse MINI BLOB"
+            aria-label="Collapse menu"
+          >
+            <span class="orb-ring" aria-hidden="true"></span>
+            <span id="miniEyesWrap" class="eyes">
+              <span class="eye"></span>
+              <span class="eye"></span>
+            </span>
+          </button>
+          <div class="header-meta">
+            <div id="statusTitle" class="title">NEXUS</div>
+            <div id="statusSub" class="sub">Dark Glass Companion</div>
+          </div>
+          <button id="collapseBtn" class="collapse-btn" type="button" title="Collapse to Orb" aria-label="Collapse">
+            &minus;
+          </button>
+        </div>
+
+        <div id="captureNotice" class="notice-banner" role="status"></div>
+
+        <!-- Primary Menu View -->
+        <div id="menuView" class="view-panel active">
+          <div class="menu-list">
+            <button id="openMainBtn" class="menu-item primary" type="button">
+              <span>Open NEXUS Chat</span>
+              <span class="menu-tag">2&times; Click</span>
+            </button>
+            <button id="visionBtn" class="menu-item" type="button">
+              <span>Capture Screen</span>
+              <span id="visionBadge" class="menu-tag">Ready</span>
+            </button>
+            <button id="snapBtn" class="menu-item" type="button">
+              <span>Snap Corner</span>
+              <span id="snapLabel" class="menu-tag">Top-Right</span>
+            </button>
+            <button id="hideBtn" class="menu-item danger" type="button">
+              <span>Hide MINI BLOB</span>
+              <span class="menu-tag">Ctrl+Shift+M</span>
+            </button>
+          </div>
+        </div>
+
+        <!-- Explicit User Source Picker View -->
+        <div id="pickerView" class="view-panel">
+          <div class="panel-row">
+            <span class="section-label">Choose Capture Target</span>
+            <button id="pickerBackBtn" class="back-btn" type="button">Back</button>
+          </div>
+
+          <button id="captureRegionBtn" class="menu-item primary" type="button">
+            <span>Select Screen Region</span>
+            <span class="menu-tag">Drag Box</span>
+          </button>
+
+          <div class="section-label">Displays &amp; Open Windows</div>
+          <div id="sourceList" class="source-scroll"></div>
+        </div>
+
+        <!-- Explicit Preview & Confirmation View -->
+        <div id="previewView" class="view-panel">
+          <div class="panel-row">
+            <span class="section-label">Preview (RAM Only)</span>
+            <button id="previewBackBtn" class="back-btn" type="button">Menu</button>
+          </div>
+
+          <div class="preview-frame">
+            <img id="previewImg" alt="Captured screen preview" />
+          </div>
+
+          <div class="meta-box">
+            <div id="previewMeta">No capture staged.</div>
+            <div id="previewStorageNote" class="meta-note">
+              Stored in RAM only · Not saved to disk · Camera &amp; AI OFF.
+            </div>
+          </div>
+
+          <div class="actions-bar">
+            <button id="confirmCaptureBtn" class="act-btn confirm" type="button">Confirm</button>
+            <button id="retakeCaptureBtn" class="act-btn" type="button">Retake</button>
+            <button id="discardCaptureBtn" class="act-btn danger" type="button">Discard</button>
+          </div>
+        </div>
+      </div>
+    </div>
+    <script src="./companionRenderer.js"></script>
+  </body>
+</html>

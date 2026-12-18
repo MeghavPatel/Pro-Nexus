@@ -163,24 +163,17 @@ class OllamaAIProvider(BaseAIProvider):
         return self._cached_version
 
     async def detect_hardware(self) -> Dict[str, Any]:
-        """Detect local hardware profile and Ollama integration status."""
+        """Detect live local hardware profile and Ollama integration status."""
+        from app.services.ai.setup import build_provider_hardware_payload
+
         avail = await self.is_available()
-        return {
-            "has_nvidia_gpu": False,
-            "gpu_name": "Intel(R) UHD Graphics (Integrated)",
-            "vram_gb": 0.0,
-            "cpu_arch": "x86_64",
-            "cpu_cores": 6,
-            "cpu_threads": 8,
-            "recommended_execution_device": "CPU (AVX2-optimized)",
-            "safe_max_model_param_b": "3B",
-            "concurrency_policy": "Single chat model residence only (Never concurrent)",
-            "ollama_available": avail,
-            "ollama_version": self._cached_version,
-            "ollama_endpoint": self.base_url,
-            "provider_type": "ollama",
-            "phase": "2.4-multimodel"
-        }
+        return build_provider_hardware_payload(
+            ollama_available=avail,
+            ollama_version=self._cached_version,
+            ollama_endpoint=self.base_url,
+            provider_type="ollama",
+            phase="2.4-multimodel",
+        )
 
     async def list_models(self) -> List[Dict[str, Any]]:
         """
@@ -477,6 +470,48 @@ class OllamaAIProvider(BaseAIProvider):
                 return False
         except Exception:
             return False
+
+    async def pull_model(self, model_tag: str) -> Dict[str, Any]:
+        """
+        Explicitly pull a shipped catalog model through local Ollama (`127.0.0.1:11434/api/pull`).
+        Never queries remote Ollama library APIs and rejects tags outside `model_catalog.json`.
+        """
+        from app.services.ai.setup import get_shipped_catalog_map
+
+        clean_tag = (model_tag or "").strip()
+        if clean_tag not in get_shipped_catalog_map():
+            raise ValueError(f"Model '{clean_tag}' is not in the shipped NEXUS model catalog.")
+
+        if not await self.is_available():
+            raise ConnectionError(f"Local Ollama daemon is unreachable at {self.base_url}.")
+
+        await self._coordinator.acquire(self.provider_id, clean_tag, operation="pull")
+        try:
+            async with httpx.AsyncClient(
+                timeout=httpx.Timeout(connect=10.0, read=600.0, write=10.0, pool=10.0),
+                trust_env=False,
+                headers={"User-Agent": "NEXUS-Core/1.0"},
+            ) as client:
+                res = await client.post(
+                    f"{self.base_url}/api/pull",
+                    json={"model": clean_tag, "stream": False},
+                )
+            if res.status_code != 200:
+                detail = res.text[:240] if hasattr(res, "text") else f"HTTP {res.status_code}"
+                raise RuntimeError(f"Ollama pull failed ({res.status_code}): {detail}")
+            payload = res.json() if res.content else {"status": "success"}
+            if isinstance(payload, dict) and payload.get("error"):
+                raise RuntimeError(str(payload["error"]))
+            return {
+                "model": clean_tag,
+                "status": payload.get("status", "success") if isinstance(payload, dict) else "success",
+            }
+        except httpx.ConnectError as exc:
+            raise ConnectionError(f"Failed to connect to local Ollama on {self.base_url}") from exc
+        except httpx.TimeoutException as exc:
+            raise TimeoutError("Local Ollama pull timed out.") from exc
+        finally:
+            self._coordinator.release()
 
     async def _validate_with_installed(
         self,

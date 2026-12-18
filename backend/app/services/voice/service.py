@@ -22,6 +22,12 @@ from typing import Any, Dict, List, Optional, Tuple
 
 from app.db.database import get_setting, set_setting
 from app.services.resource_mgr import ResourceManager
+from app.services.voice.profiles import (
+    VOICE_ENGINE_EVALUATION,
+    VOICE_PROFILE_CATALOG,
+    list_voice_profiles,
+    validate_voice_profile,
+)
 
 VOICE_MAX_AUDIO_BYTES = 10 * 1024 * 1024  # 10 MB explicit Push-to-Talk cap
 VOICE_MAX_TEXT_CHARS = 1500
@@ -40,6 +46,10 @@ class VoiceEngineUnavailableError(RuntimeError):
 
 class VoiceAdmissionError(RuntimeError):
     """Raised when system CPU/RAM headroom prevents starting local voice inference."""
+
+
+class VoiceDisabledError(PermissionError):
+    """Raised when Voice features are called while Voice mode is turned OFF."""
 
 
 def clean_text_for_speech(text: str, max_chars: int = VOICE_MAX_TEXT_CHARS) -> Tuple[str, bool]:
@@ -88,12 +98,15 @@ class VoiceService:
         self._last_stt_engine: Optional[str] = None
         self._last_tts_engine: Optional[str] = None
 
-        # Persisted settings (defaults: speak voice/Mini Blob turns, keep Main Chat silent)
-        self.tts_enabled = True
+        # Persisted settings (Voice is strictly OFF by default per Batch 7 policy)
+        self.voice_enabled = False
+        self.tts_enabled = False
         self.speak_main_chat = False
         self.stt_model = "base"
         self.tts_rate = 185
         self.preferred_tts = "auto"
+        self.voice_profile = "female_nova"
+        self.voice_cloning_enabled = False
         self._load_persisted_settings()
 
     @classmethod
@@ -105,6 +118,10 @@ class VoiceService:
 
     def _load_persisted_settings(self) -> None:
         try:
+            voice_on = get_setting("voice_enabled")
+            if voice_on is not None:
+                self.voice_enabled = voice_on.strip().lower() in ("1", "true", "yes")
+
             tts_on = get_setting("voice_tts_enabled")
             if tts_on is not None:
                 self.tts_enabled = tts_on.strip().lower() in ("1", "true", "yes")
@@ -126,26 +143,40 @@ class VoiceService:
             pref_tts = get_setting("voice_preferred_tts")
             if pref_tts and pref_tts in ALLOWED_TTS_ENGINES:
                 self.preferred_tts = pref_tts
+
+            prof = get_setting("voice_profile")
+            if prof and prof in VOICE_PROFILE_CATALOG:
+                self.voice_profile = prof
         except Exception:
             pass
 
     def get_settings(self) -> Dict[str, Any]:
         return {
+            "voice_enabled": self.voice_enabled,
             "tts_enabled": self.tts_enabled,
             "speak_main_chat": self.speak_main_chat,
             "stt_model": self.stt_model,
             "tts_rate": self.tts_rate,
             "preferred_tts": self.preferred_tts,
+            "voice_profile": self.voice_profile,
+            "voice_cloning_enabled": False,
         }
 
     def update_settings(
         self,
+        voice_enabled: Optional[bool] = None,
         tts_enabled: Optional[bool] = None,
         speak_main_chat: Optional[bool] = None,
         stt_model: Optional[str] = None,
         tts_rate: Optional[int] = None,
         preferred_tts: Optional[str] = None,
+        voice_profile: Optional[str] = None,
+        voice_cloning_enabled: Optional[bool] = None,
     ) -> Dict[str, Any]:
+        if voice_cloning_enabled:
+            raise VoiceValidationError(
+                "User voice cloning and character voice impersonation are disabled by policy."
+            )
         if stt_model is not None and stt_model not in ALLOWED_STT_MODELS:
             raise VoiceValidationError(
                 f"Unsupported STT model '{stt_model}'. Allowed: {', '.join(ALLOWED_STT_MODELS)}"
@@ -156,8 +187,19 @@ class VoiceService:
             )
         if tts_rate is not None and not (110 <= int(tts_rate) <= 260):
             raise VoiceValidationError("tts_rate must be between 110 and 260 WPM.")
+        if voice_profile is not None:
+            try:
+                validate_voice_profile(voice_profile)
+            except ValueError as exc:
+                raise VoiceValidationError(str(exc)) from exc
 
         with self._lock:
+            if voice_enabled is not None:
+                self.voice_enabled = bool(voice_enabled)
+                set_setting("voice_enabled", "true" if self.voice_enabled else "false")
+                if tts_enabled is None:
+                    self.tts_enabled = self.voice_enabled
+                    set_setting("voice_tts_enabled", "true" if self.tts_enabled else "false")
             if tts_enabled is not None:
                 self.tts_enabled = bool(tts_enabled)
                 set_setting("voice_tts_enabled", "true" if self.tts_enabled else "false")
@@ -176,6 +218,9 @@ class VoiceService:
             if preferred_tts is not None:
                 self.preferred_tts = preferred_tts
                 set_setting("voice_preferred_tts", self.preferred_tts)
+            if voice_profile is not None:
+                self.voice_profile = voice_profile.strip().lower()
+                set_setting("voice_profile", self.voice_profile)
 
         return self.get_settings()
 
@@ -219,10 +264,11 @@ class VoiceService:
                 "installed_engines": tts_available,
                 "install_hint": (
                     None
-                    if has_kokoro or has_piper
-                    else "Running Windows SAPI5 (pyttsx3) offline TTS. Optionally install 'kokoro-onnx' for neural voice."
+                    if has_kokoro
+                    else "Piper is archived. Using Windows SAPI5 fallback; install 'kokoro-onnx' (Apache-2.0) for neural voice."
                 ),
             },
+            "evaluation": VOICE_ENGINE_EVALUATION,
         }
 
     def get_status(self) -> Dict[str, Any]:
@@ -230,6 +276,8 @@ class VoiceService:
         return {
             "mode": "push_to_talk_only",
             "passive_listening": False,
+            "voice_enabled": self.voice_enabled,
+            "voice_cloning_enabled": False,
             "is_speaking": self._is_speaking,
             "is_transcribing": self._is_transcribing,
             "last_stt_ms": self._last_stt_ms,
@@ -241,6 +289,7 @@ class VoiceService:
                 "max_text_chars": VOICE_MAX_TEXT_CHARS,
             },
             "engines": engines,
+            "profiles": list_voice_profiles(),
             "settings": self.get_settings(),
         }
 
@@ -313,6 +362,11 @@ class VoiceService:
         Transcribe explicit user-recorded audio bytes using local STT.
         Enforces byte size bounds and ResourceManager admission before inference.
         """
+        if not self.voice_enabled:
+            raise VoiceDisabledError(
+                "Voice mode is OFF by default. Enable Voice in Settings to use Push-to-Talk."
+            )
+
         if not audio_bytes:
             raise VoiceValidationError("Audio payload is empty.")
         if len(audio_bytes) > VOICE_MAX_AUDIO_BYTES:
@@ -365,28 +419,102 @@ class VoiceService:
                 except OSError:
                     pass
 
-    def _spawn_sapi5_tts(self, text: str, rate: int) -> subprocess.Popen:
+    @staticmethod
+    def _resolve_sapi5_profile_params(
+        rate: int,
+        voice_profile: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """Resolve SAPI5 voice tokens, pitch, and effective rate for the active voice profile."""
+        try:
+            prof = validate_voice_profile(voice_profile or "female_nova")
+        except ValueError:
+            prof = validate_voice_profile("female_nova")
+
+        effective_wpm = max(110, min(260, int(rate) + int(prof.get("rate_delta", 0))))
+        sapi_rate = max(-10, min(10, int(round((effective_wpm - 185) / 12.0))))
+        pitch_shift = max(-10, min(10, int(prof.get("pitch_shift", 0))))
+        return {
+            "profile_id": prof["id"],
+            "sapi_gender": prof.get("sapi_gender", "Female"),
+            "sapi_voice_tokens": list(prof.get("sapi_voice_tokens") or []),
+            "pitch_shift": pitch_shift,
+            "effective_wpm": effective_wpm,
+            "sapi_rate": sapi_rate,
+        }
+
+    def _spawn_sapi5_tts(
+        self,
+        text: str,
+        rate: int,
+        voice_profile: Optional[str] = None,
+    ) -> subprocess.Popen:
         """
         Launch isolated short-lived local Windows SAPI5 worker without shell=True.
-        Prefers pywin32 COM Dispatch (zero comtypes/gen writes) with pyttsx3 fallback.
+        Selects profile-matched Windows SAPI5 voice (e.g. Zira Female vs David Male)
+        and applies profile pitch + cadence via SAPI XML (`SVSFIsXML = 8`).
         Passes text via stdin so untrusted strings never touch command arguments.
         Termination gives instant (<20 ms) barge-in cancellation with zero COM deadlocks.
         """
-        sapi_rate = max(-10, min(10, int(round((int(rate) - 185) / 12.0))))
+        params = self._resolve_sapi5_profile_params(rate, voice_profile or self.voice_profile)
+        tokens_json = repr(params["sapi_voice_tokens"])
+        gender_l = repr(str(params["sapi_gender"]).lower())
+        pitch_shift = int(params["pitch_shift"])
+        sapi_rate = int(params["sapi_rate"])
+        effective_wpm = int(params["effective_wpm"])
+
         script = (
-            "import sys\n"
+            "import html, sys\n"
             "text = sys.stdin.read()\n"
+            f"tokens = {tokens_json}\n"
+            f"target_gender = {gender_l}\n"
+            f"pitch_shift = {pitch_shift}\n"
+            f"sapi_rate = {sapi_rate}\n"
             "try:\n"
             "    import win32com.client\n"
             "    sp = win32com.client.Dispatch('SAPI.SpVoice')\n"
-            f"    sp.Rate = {sapi_rate}\n"
-            "    sp.Speak(text)\n"
+            "    selected = False\n"
+            "    for tok_name in tokens:\n"
+            "        try:\n"
+            "            tok = win32com.client.Dispatch('SAPI.SpObjectToken')\n"
+            "            tok.SetId('HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\Microsoft\\\\Speech\\\\Voices\\\\Tokens\\\\' + tok_name)\n"
+            "            sp.Voice = tok\n"
+            "            selected = True\n"
+            "            break\n"
+            "        except Exception:\n"
+            "            pass\n"
+            "    if not selected:\n"
+            "        try:\n"
+            "            cat = win32com.client.Dispatch('SAPI.SpObjectTokenCategory')\n"
+            "            cat.SetId('HKEY_LOCAL_MACHINE\\\\SOFTWARE\\\\Microsoft\\\\Speech\\\\Voices')\n"
+            "            hints = ('zira', 'hazel', 'susan', 'female') if target_gender == 'female' else ('david', 'mark', 'george', 'male')\n"
+            "            for tok in cat.EnumerateTokens():\n"
+            "                desc = str(tok.GetDescription()).lower()\n"
+            "                if any(h in desc for h in hints):\n"
+            "                    sp.Voice = tok\n"
+            "                    break\n"
+            "        except Exception:\n"
+            "            pass\n"
+            "    sp.Rate = sapi_rate\n"
+            "    try:\n"
+            "        ssml = f\"<pitch absmiddle='{pitch_shift}'>{html.escape(text)}</pitch>\"\n"
+            "        sp.Speak(ssml, 8)\n"
+            "    except Exception:\n"
+            "        sp.Speak(text)\n"
             "except Exception:\n"
             "    import comtypes.client\n"
             "    comtypes.client.gen_dir = None\n"
             "    import pyttsx3\n"
             "    engine = pyttsx3.init('sapi5')\n"
-            f"    engine.setProperty('rate', {int(rate)})\n"
+            "    try:\n"
+            "        hints = ('zira', 'hazel', 'susan', 'female') if target_gender == 'female' else ('david', 'mark', 'george', 'male')\n"
+            "        for v in engine.getProperty('voices') or []:\n"
+            "            vtext = f\"{getattr(v, 'name', '')} {getattr(v, 'id', '')}\".lower()\n"
+            "            if any(h in vtext for h in hints):\n"
+            "                engine.setProperty('voice', v.id)\n"
+            "                break\n"
+            "    except Exception:\n"
+            "        pass\n"
+            f"    engine.setProperty('rate', {effective_wpm})\n"
             "    engine.say(text)\n"
             "    engine.runAndWait()\n"
         )
@@ -456,6 +584,14 @@ class VoiceService:
         if not cleaned:
             raise VoiceValidationError("Speech text is empty after sanitization.")
 
+        if not self.voice_enabled:
+            return {
+                "started": False,
+                "reason": "voice_disabled",
+                "engine": None,
+                "truncated": truncated,
+            }
+
         if not force:
             if not self.tts_enabled:
                 return {
@@ -486,10 +622,12 @@ class VoiceService:
             self._is_speaking = True
             self._last_tts_engine = engine_name
 
+        active_profile = self.voice_profile
+
         def _worker() -> None:
             proc: Optional[subprocess.Popen] = None
             try:
-                proc = self._spawn_sapi5_tts(cleaned, self.tts_rate)
+                proc = self._spawn_sapi5_tts(cleaned, self.tts_rate, voice_profile=active_profile)
                 with self._lock:
                     if gen != self._speak_generation:
                         try:
@@ -515,6 +653,7 @@ class VoiceService:
         return {
             "started": True,
             "engine": engine_name,
+            "voice_profile": active_profile,
             "truncated": truncated,
             "chars": len(cleaned),
         }
@@ -525,3 +664,66 @@ class VoiceService:
         with self._lock:
             self._whisper_model = None
             self._whisper_model_name = None
+
+    async def benchmark_voice_pipeline(
+        self,
+        provider: Any,
+        resource_mgr: Optional[ResourceManager] = None,
+    ) -> Dict[str, Any]:
+        """
+        Evaluate STT (`faster-whisper`), TTS (`kokoro-onnx` / `sapi5`, noting `piper` archived),
+        and fast chat model (`gemma3:1b`) together against live system RAM headroom.
+        """
+        rm = resource_mgr or ResourceManager.get_instance()
+        before = rm.sample_metrics()
+        engines = self.detect_engines()
+
+        stt_result: Dict[str, Any] = {
+            "engine": engines["stt"].get("active_engine"),
+            "ready": bool(engines["stt"].get("ready")),
+            "stt_model": self.stt_model,
+            "status": "ready" if engines["stt"].get("ready") else "not_installed",
+        }
+        tts_result: Dict[str, Any] = {
+            "engine": engines["tts"].get("active_engine"),
+            "ready": bool(engines["tts"].get("ready")),
+            "kokoro_installed": "kokoro-onnx" in (engines["tts"].get("installed_engines") or []),
+            "piper_note": VOICE_ENGINE_EVALUATION["piper"]["note"],
+            "voice_profile": self.voice_profile,
+        }
+
+        chat_result: Dict[str, Any] = {"model": "gemma3:1b", "status": "skipped"}
+        admitted, reason = rm.check_inference_admission(min_ram_override_gb=2.0)
+        if admitted and provider is not None:
+            t0 = time.perf_counter()
+            try:
+                res = await provider.generate_response(
+                    [{"role": "user", "content": "Say ready in one short sentence."}],
+                    model_name="gemma3:1b",
+                    temperature=0.1,
+                    max_tokens=16,
+                )
+                elapsed_ms = round((time.perf_counter() - t0) * 1000.0, 1)
+                usage = res.get("usage") or {}
+                chat_result = {
+                    "model": "gemma3:1b",
+                    "status": "ok",
+                    "elapsed_ms": elapsed_ms,
+                    "tokens_per_second": usage.get("tokens_per_second"),
+                    "is_mock": bool(res.get("is_mock", False)),
+                }
+            except Exception as exc:
+                chat_result = {"model": "gemma3:1b", "status": "failed", "error": str(exc)}
+        else:
+            chat_result = {"model": "gemma3:1b", "status": "skipped_admission", "reason": reason}
+
+        after = rm.sample_metrics()
+        return {
+            "ram_total_gb": before.get("ram_total_gb"),
+            "ram_available_before_gb": before.get("ram_available_gb"),
+            "ram_available_after_gb": after.get("ram_available_gb"),
+            "stt": stt_result,
+            "tts": tts_result,
+            "chat": chat_result,
+            "evaluation": VOICE_ENGINE_EVALUATION,
+        }

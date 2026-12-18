@@ -14,7 +14,8 @@ import {
   X
 } from 'lucide-react';
 import { api } from '../../services/api';
-import { FreeApiKeySlotStatus, FreeToolDefinition, ResearchRequestItem } from '../../types';
+import { FreeApiKeySlotStatus, FreeToolDefinition, ResearchRequestItem, ResearchSource } from '../../types';
+import { SourceCardsList } from './SourceCardsList';
 
 const PRESET_SOURCES: { label: string; url: string; mode: 'legal_research' | 'tech_research' }[] = [
   { label: 'India Code (Statutes)', url: 'https://www.indiacode.nic.in', mode: 'legal_research' },
@@ -37,7 +38,12 @@ export const ResearchView: React.FC = () => {
   const [keySlots, setKeySlots] = useState<FreeApiKeySlotStatus[]>([]);
   const [selectedToolId, setSelectedToolId] = useState<string>('wikipedia');
   const [toolQuery, setToolQuery] = useState('');
-  const [toolOutput, setToolOutput] = useState<{ title: string; summary: string; source_url: string } | null>(null);
+  const [toolOutput, setToolOutput] = useState<{
+    title: string;
+    summary: string;
+    source_url: string;
+    sources?: ResearchSource[];
+  } | null>(null);
   const [toolBusy, setToolBusy] = useState(false);
   const [keyDrafts, setKeyDrafts] = useState<Record<string, string>>({});
 
@@ -200,12 +206,17 @@ export const ResearchView: React.FC = () => {
           </form>
 
           {toolOutput && (
-            <div className="rounded-2xl vision-field p-3.5 space-y-1.5 text-xs">
+            <div className="rounded-2xl vision-field p-3.5 space-y-2.5 text-xs">
               <div className="flex items-center justify-between gap-2">
                 <strong className="text-spatial-ink">{toolOutput.title}</strong>
                 <span className="text-[10.5px] font-mono text-spatial-teal truncate max-w-xs">{toolOutput.source_url}</span>
               </div>
               <p className="text-spatial-ink/90 whitespace-pre-wrap leading-relaxed">{toolOutput.summary}</p>
+              <SourceCardsList
+                sources={toolOutput.sources || []}
+                copiedUrl={copiedUrl}
+                onCopyUrl={(url) => void handleCopyUrl(url)}
+              />
             </div>
           )}
 
@@ -434,6 +445,14 @@ export const ResearchView: React.FC = () => {
                     <div className="rounded-2xl vision-field p-3.5 text-xs text-spatial-ink/90 leading-relaxed whitespace-pre-wrap">
                       {item.summary}
                     </div>
+                  )}
+
+                  {item.sources && item.sources.length > 0 && (
+                    <SourceCardsList
+                      sources={item.sources}
+                      copiedUrl={copiedUrl}
+                      onCopyUrl={(url) => void handleCopyUrl(url)}
+                    />
                   )}
 
                   <div className="text-[10.5px] text-spatial-muted flex items-center justify-between gap-2 pt-1.5 border-t border-black/10 dark:border-white/10">

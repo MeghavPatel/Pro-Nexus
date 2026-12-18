@@ -86,19 +86,13 @@ class MockAIProvider(BaseAIProvider):
         return True
 
     async def detect_hardware(self) -> Dict[str, Any]:
-        """Simulate hardware inspection for Intel Core i3-1215U machine."""
-        return {
-            "has_nvidia_gpu": False,
-            "gpu_name": "Intel(R) UHD Graphics (Integrated)",
-            "vram_gb": 0.0,
-            "cpu_arch": "x86_64",
-            "cpu_cores": 6,
-            "cpu_threads": 8,
-            "recommended_execution_device": "CPU (AVX2-optimized)",
-            "safe_max_model_param_b": "3B",
-            "concurrency_policy": "Single chat model residence only (Never concurrent)",
-            "notes": "Low power i3 laptop profile: recommended 1B-1.5B quantized models (gemma3:1b, qwen2.5-coder:1.5b)."
-        }
+        """Inspect live host hardware alongside simulation fallback note."""
+        from app.services.ai.setup import build_provider_hardware_payload
+
+        return build_provider_hardware_payload(
+            notes="Hardware-adaptive local fallback simulation active when Ollama is offline.",
+            provider_type="mock",
+        )
 
     async def list_models(self) -> List[Dict[str, Any]]:
         models = []

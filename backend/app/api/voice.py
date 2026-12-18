@@ -7,23 +7,29 @@ from fastapi import APIRouter, File, Form, HTTPException, UploadFile
 from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel
 
+from app.api.ai_provider import provider as active_ai_provider, resource_mgr
 from app.services.voice import (
     VOICE_MAX_AUDIO_BYTES,
     VoiceAdmissionError,
+    VoiceDisabledError,
     VoiceEngineUnavailableError,
     VoiceService,
     VoiceValidationError,
 )
+from app.services.voice.profiles import VOICE_ENGINE_EVALUATION, list_voice_profiles
 
 router = APIRouter(prefix="/api/voice", tags=["Voice"])
 
 
 class VoiceSettingsUpdateRequest(BaseModel):
+    voice_enabled: Optional[bool] = None
     tts_enabled: Optional[bool] = None
     speak_main_chat: Optional[bool] = None
     stt_model: Optional[str] = None
     tts_rate: Optional[int] = None
     preferred_tts: Optional[str] = None
+    voice_profile: Optional[str] = None
+    voice_cloning_enabled: Optional[bool] = None
 
 
 class VoiceSpeakRequest(BaseModel):
@@ -44,11 +50,14 @@ def update_voice_settings(req: VoiceSettingsUpdateRequest):
     svc = VoiceService.get_instance()
     try:
         updated = svc.update_settings(
+            voice_enabled=req.voice_enabled,
             tts_enabled=req.tts_enabled,
             speak_main_chat=req.speak_main_chat,
             stt_model=req.stt_model,
             tts_rate=req.tts_rate,
             preferred_tts=req.preferred_tts,
+            voice_profile=req.voice_profile,
+            voice_cloning_enabled=req.voice_cloning_enabled,
         )
         return {"status": "updated", "settings": updated, "voice": svc.get_status()}
     except VoiceValidationError as e:
@@ -87,6 +96,8 @@ async def transcribe_voice(
             language,
         )
         return {**result, "input_source": "voice_user"}
+    except VoiceDisabledError as e:
+        raise HTTPException(status_code=403, detail=str(e))
     except VoiceValidationError as e:
         raise HTTPException(status_code=400, detail=str(e))
     except (VoiceEngineUnavailableError, VoiceAdmissionError) as e:
@@ -112,3 +123,22 @@ def stop_voice_playback():
     """Immediately stop active TTS playback (barge-in)."""
     stopped = VoiceService.get_instance().stop_speaking()
     return {"stopped": stopped}
+
+
+@router.get("/profiles")
+def get_voice_profiles():
+    """List verified open-licensed voice presets (no real-person or character cloning)."""
+    return {
+        "profiles": list_voice_profiles(),
+        "cloning_allowed": False,
+        "evaluation": VOICE_ENGINE_EVALUATION,
+    }
+
+
+@router.post("/benchmark")
+async def run_voice_benchmark():
+    """Benchmark STT + TTS + fast chat readiness & RAM headroom together."""
+    return await VoiceService.get_instance().benchmark_voice_pipeline(
+        provider=active_ai_provider,
+        resource_mgr=resource_mgr,
+    )

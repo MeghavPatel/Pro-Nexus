@@ -2,6 +2,7 @@ import {
   app,
   BrowserWindow,
   clipboard,
+  desktopCapturer,
   dialog,
   globalShortcut,
   ipcMain,
@@ -18,6 +19,33 @@ import fs from 'fs';
 import zlib from 'zlib';
 import { pathToFileURL } from 'url';
 import { ProcessManager } from './processManager';
+import {
+  clampCompanionBounds,
+  CompanionBounds,
+  CompanionFloatingState,
+  CompanionShortcutController,
+  CompanionStateStore,
+  DEFAULT_COMPANION_HEIGHT,
+  DEFAULT_COMPANION_WIDTH,
+  DisplayWorkArea,
+  MAX_COMPANION_HEIGHT,
+  MAX_COMPANION_WIDTH,
+  MIN_COMPANION_HEIGHT,
+  MIN_COMPANION_WIDTH,
+  validateCompanionShortcut,
+} from './companionWindow';
+import { getPhase1VisionCapabilities } from './visionContract';
+import {
+  CapturePreviewPayload,
+  CaptureStagingStore,
+  computeCaptureThumbnailHint,
+  computePhysicalCropRect,
+  DisplayCaptureTarget,
+  encodeWithinStagingPolicy,
+  NormalizedRegionRect,
+  normalizeRegionRect,
+  WindowCaptureTarget,
+} from './captureManager';
 
 delete process.env.ELECTRON_RUN_AS_NODE;
 
@@ -25,6 +53,10 @@ let mainWindow: BrowserWindow | null = null;
 let companionWindow: BrowserWindow | null = null;
 let tray: Tray | null = null;
 let isExplicitQuitting = false;
+let isEnteringMiniMode = false;
+let isGenerationBusy = false;
+let miniIdleTimer: NodeJS.Timeout | null = null;
+const MINI_IDLE_UNLOAD_MS = 120_000;
 let latestBackgroundTask: Record<string, any> = {
   active: false,
   title: 'NEXUS Ready',
@@ -35,17 +67,48 @@ let latestBackgroundTask: Record<string, any> = {
 
 const processMgr = new ProcessManager();
 const SESSION_TOKEN = crypto.randomBytes(32).toString('hex');
+let companionStateStore: CompanionStateStore | null = null;
+const companionShortcuts = new CompanionShortcutController();
+const captureStaging = new CaptureStagingStore();
+const regionOverlayWindows = new Set<BrowserWindow>();
+let pendingRegionCapture: {
+  resolve: (res: { ok: boolean; cancelled?: boolean; capture?: CapturePreviewPayload; error?: string }) => void;
+  restoreCompanion: boolean;
+} | null = null;
 
 const ROOT_DIR = path.resolve(__dirname, '..', '..');
 const DIST_INDEX_PATH = path.join(ROOT_DIR, 'frontend', 'dist', 'index.html');
+const COMPANION_HTML_PATH = path.join(ROOT_DIR, 'desktop', 'companion.html');
+const REGION_SELECTOR_HTML_PATH = path.join(ROOT_DIR, 'desktop', 'regionSelector.html');
 const ICON_PNG_PATH = path.join(ROOT_DIR, 'desktop', 'assets', 'nexus.png');
 const ICON_ICO_PATH = path.join(ROOT_DIR, 'desktop', 'assets', 'nexus.ico');
 const DIST_INDEX_URL = pathToFileURL(DIST_INDEX_PATH).href;
+const COMPANION_HTML_URL = pathToFileURL(COMPANION_HTML_PATH).href;
+const REGION_SELECTOR_URL = pathToFileURL(REGION_SELECTOR_HTML_PATH).href;
 const hasDist = fs.existsSync(DIST_INDEX_PATH);
 const isDev = process.env.NODE_ENV === 'development' || (!app.isPackaged && !hasDist);
 
+function stripUrlQueryAndHash(url: string): string {
+  return (url || '').split('#')[0].split('?')[0];
+}
+
+function isRegionSelectorUrl(url: string): boolean {
+  const baseUrl = stripUrlQueryAndHash(url);
+  if (process.platform === 'win32') {
+    return baseUrl.toLowerCase() === REGION_SELECTOR_URL.toLowerCase();
+  }
+  return baseUrl === REGION_SELECTOR_URL;
+}
+
 function isTrustedUrl(url: string): boolean {
-  const baseUrl = (url || '').split('#')[0];
+  const baseUrl = stripUrlQueryAndHash(url);
+  if (process.platform === 'win32') {
+    if (baseUrl.toLowerCase() === COMPANION_HTML_URL.toLowerCase()) {
+      return true;
+    }
+  } else if (baseUrl === COMPANION_HTML_URL) {
+    return true;
+  }
   if (isDev) {
     return (
       baseUrl.startsWith('http://localhost:5173/') ||
@@ -58,6 +121,17 @@ function isTrustedUrl(url: string): boolean {
     return baseUrl.toLowerCase() === DIST_INDEX_URL.toLowerCase();
   }
   return baseUrl === DIST_INDEX_URL;
+}
+
+function isTrustedRegionSelectorFrame(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean {
+  const frame = event.senderFrame;
+  if (!frame) return false;
+  for (const win of regionOverlayWindows) {
+    if (!win.isDestroyed() && event.sender === win.webContents && frame === win.webContents.mainFrame) {
+      return isRegionSelectorUrl(frame.url || '');
+    }
+  }
+  return false;
 }
 
 function isTrustedRendererFrame(event: Electron.IpcMainEvent | Electron.IpcMainInvokeEvent): boolean {
@@ -80,11 +154,293 @@ function isTrustedRendererFrame(event: Electron.IpcMainEvent | Electron.IpcMainI
   return isTrustedUrl(frame.url || '');
 }
 
-function installNavigationGuards(win: BrowserWindow): void {
-  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+function installNavigationGuards(win: BrowserWindow, allowRegionUrl: boolean = false): void {
+  win.webContents.setWindowOpenHandler(({ url }) => {
+    if (typeof url === 'string' && url.startsWith('https://')) {
+      void shell.openExternal(url);
+    }
+    return { action: 'deny' };
+  });
   win.webContents.on('will-navigate', (event, url) => {
-    if (!isTrustedUrl(url)) {
+    const trusted = isTrustedUrl(url) || (allowRegionUrl && isRegionSelectorUrl(url));
+    if (!trusted) {
       event.preventDefault();
+    }
+  });
+}
+
+function waitMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+function closeAllRegionOverlays(): void {
+  for (const win of Array.from(regionOverlayWindows)) {
+    regionOverlayWindows.delete(win);
+    if (!win.isDestroyed()) {
+      try {
+        win.hide();
+        win.destroy();
+      } catch {
+        // Ignore teardown errors
+      }
+    }
+  }
+}
+
+function cancelPendingRegionCapture(reason?: string): void {
+  closeAllRegionOverlays();
+  if (!pendingRegionCapture) return;
+  const pending = pendingRegionCapture;
+  pendingRegionCapture = null;
+  if (pending.restoreCompanion && companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.showInactive();
+  }
+  pending.resolve(reason ? { ok: false, error: reason } : { ok: false, cancelled: true });
+}
+
+async function listUserSelectableCaptureSources(): Promise<{
+  displays: DisplayCaptureTarget[];
+  windows: WindowCaptureTarget[];
+}> {
+  const allDisplays = screen.getAllDisplays();
+  const primaryId = screen.getPrimaryDisplay().id;
+  const rawSources = await desktopCapturer.getSources({
+    types: ['screen', 'window'],
+    thumbnailSize: { width: 1, height: 1 },
+    fetchWindowIcons: false,
+  });
+
+  const screenSources = rawSources.filter((s) => s.id.startsWith('screen:'));
+  const displays: DisplayCaptureTarget[] = allDisplays.map((d, idx) => {
+    const sf = Number.isFinite(d.scaleFactor) && d.scaleFactor > 0 ? d.scaleFactor : 1;
+    const matched =
+      screenSources.find((s) => String(s.display_id || '') === String(d.id)) ||
+      (allDisplays.length === 1 ? screenSources[0] : screenSources[idx]);
+    return {
+      id: String(d.id),
+      sourceId: matched ? matched.id : `screen:${d.id}:0`,
+      label: `${d.id === primaryId ? 'Primary Display' : `Display ${idx + 1}`} (${d.bounds.width}×${d.bounds.height} @ ${Math.round(sf * 100)}%)`,
+      bounds: { ...d.bounds },
+      scaleFactor: sf,
+      physicalSize: {
+        width: Math.round(d.size.width * sf),
+        height: Math.round(d.size.height * sf),
+      },
+      primary: d.id === primaryId,
+    };
+  });
+
+  const windows: WindowCaptureTarget[] = rawSources
+    .filter((s) => {
+      if (!s.id.startsWith('window:')) return false;
+      const name = (s.name || '').trim();
+      if (!name) return false;
+      if (name === 'NEXUS MINI BLOB' || name === 'NEXUS Region Capture') return false;
+      return true;
+    })
+    .slice(0, 24)
+    .map((s) => ({
+      id: s.id,
+      name: s.name.slice(0, 100),
+    }));
+
+  return { displays, windows };
+}
+
+async function captureOnceIntoStaging(params: {
+  mode: 'display' | 'window' | 'region';
+  sourceId?: string;
+  regionRect?: NormalizedRegionRect;
+}): Promise<{ ok: boolean; capture?: CapturePreviewPayload; error?: string }> {
+  const caps = getPhase1VisionCapabilities();
+  if (!caps.screenCaptureSupported) {
+    return { ok: false, error: 'Screen capture is disabled by capability policy.' };
+  }
+
+  const allDisplays = screen.getAllDisplays();
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const policy = captureStaging.getPolicy();
+  const thumbnailSize = computeCaptureThumbnailHint(allDisplays, policy);
+
+  const wasCompanionVisible = Boolean(
+    companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()
+  );
+
+  try {
+    if (wasCompanionVisible && companionWindow && !companionWindow.isDestroyed()) {
+      companionWindow.hide();
+      await waitMs(65);
+    }
+
+    const sourceTypes: Array<'screen' | 'window'> =
+      params.mode === 'window' ? ['window'] : ['screen'];
+    const sources = await desktopCapturer.getSources({
+      types: sourceTypes,
+      thumbnailSize,
+      fetchWindowIcons: false,
+    });
+
+    let matchedSource = params.sourceId
+      ? sources.find((s) => s.id === params.sourceId)
+      : undefined;
+
+    if (!matchedSource && params.mode === 'region' && params.regionRect) {
+      matchedSource =
+        sources.find((s) => String(s.display_id || '') === params.regionRect!.displayId) ||
+        (allDisplays.length === 1 ? sources[0] : undefined);
+    }
+
+    if (!matchedSource) {
+      return { ok: false, error: 'Selected screen or window is no longer available.' };
+    }
+
+    const thumbnail = matchedSource.thumbnail;
+    if (!thumbnail || thumbnail.isEmpty()) {
+      return {
+        ok: false,
+        error: 'Capture returned an empty frame (window may be minimized, protected by DRM, or elevated).',
+      };
+    }
+
+    const authoritativeSize = thumbnail.getSize();
+    let workingImage: Electron.NativeImage = thumbnail;
+    let scaleFactor = 1;
+    let sourceLabel = matchedSource.name || 'Screen Capture';
+
+    if (params.mode === 'window') {
+      const targetWinDisplay = primaryDisplay;
+      scaleFactor = targetWinDisplay.scaleFactor || 1;
+    } else {
+      const targetDisplayId =
+        params.mode === 'region' && params.regionRect
+          ? params.regionRect.displayId
+          : String(matchedSource.display_id || primaryDisplay.id);
+      const disp =
+        allDisplays.find((d) => String(d.id) === targetDisplayId) || primaryDisplay;
+      scaleFactor = disp.scaleFactor || 1;
+      const dispIdx = allDisplays.findIndex((d) => d.id === disp.id);
+      const dispName =
+        disp.id === primaryDisplay.id
+          ? 'Primary Display'
+          : `Display ${dispIdx >= 0 ? dispIdx + 1 : 1}`;
+      sourceLabel = params.mode === 'region' ? `${dispName} Region` : dispName;
+
+      if (params.mode === 'region' && params.regionRect) {
+        const cropResult = computePhysicalCropRect(params.regionRect, authoritativeSize);
+        if (!cropResult.ok || !cropResult.rect) {
+          return { ok: false, error: cropResult.error || 'Invalid crop bounds.' };
+        }
+        workingImage = thumbnail.crop(cropResult.rect);
+      }
+    }
+
+    const encoded = encodeWithinStagingPolicy(workingImage, policy);
+    const capture = captureStaging.stage({
+      mode: params.mode,
+      sourceLabel,
+      buffer: encoded.buffer,
+      width: encoded.width,
+      height: encoded.height,
+      scaleFactor,
+      previewDataUrl: encoded.previewDataUrl,
+    });
+
+    return { ok: true, capture };
+  } catch (err) {
+    return {
+      ok: false,
+      error: err instanceof Error ? err.message : 'Screen capture failed unexpectedly.',
+    };
+  } finally {
+    if (wasCompanionVisible && companionWindow && !companionWindow.isDestroyed()) {
+      companionWindow.showInactive();
+      pushCompanionState();
+    }
+  }
+}
+
+async function startRegionCaptureSession(): Promise<{
+  ok: boolean;
+  cancelled?: boolean;
+  capture?: CapturePreviewPayload;
+  error?: string;
+}> {
+  if (pendingRegionCapture) {
+    cancelPendingRegionCapture('Previous region selection cancelled.');
+  }
+
+  const allDisplays = screen.getAllDisplays();
+  if (allDisplays.length === 0) {
+    return { ok: false, error: 'No active displays detected for region capture.' };
+  }
+
+  const primaryId = screen.getPrimaryDisplay().id;
+  const restoreCompanion = Boolean(
+    companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()
+  );
+  if (restoreCompanion && companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.hide();
+  }
+
+  return new Promise((resolve) => {
+    pendingRegionCapture = { resolve, restoreCompanion };
+
+    for (let idx = 0; idx < allDisplays.length; idx++) {
+      const display = allDisplays[idx];
+      const label =
+        display.id === primaryId
+          ? `Primary (${display.bounds.width}×${display.bounds.height})`
+          : `Display ${idx + 1} (${display.bounds.width}×${display.bounds.height})`;
+
+      const overlay = new BrowserWindow({
+        x: display.bounds.x,
+        y: display.bounds.y,
+        width: display.bounds.width,
+        height: display.bounds.height,
+        frame: false,
+        transparent: true,
+        alwaysOnTop: true,
+        resizable: false,
+        movable: false,
+        skipTaskbar: true,
+        hasShadow: false,
+        focusable: true,
+        title: 'NEXUS Region Capture',
+        webPreferences: {
+          preload: path.join(__dirname, 'preload.js'),
+          contextIsolation: true,
+          nodeIntegration: false,
+          sandbox: true,
+        },
+        show: false,
+      });
+
+      installNavigationGuards(overlay, true);
+      regionOverlayWindows.add(overlay);
+
+      overlay.on('closed', () => {
+        regionOverlayWindows.delete(overlay);
+        if (pendingRegionCapture && regionOverlayWindows.size === 0) {
+          cancelPendingRegionCapture();
+        }
+      });
+
+      void overlay
+        .loadFile(REGION_SELECTOR_HTML_PATH, {
+          search: `?displayId=${encodeURIComponent(String(display.id))}&label=${encodeURIComponent(label)}`,
+        })
+        .then(() => {
+          if (overlay.isDestroyed() || !pendingRegionCapture) return;
+          overlay.setBounds(display.bounds);
+          overlay.setAlwaysOnTop(true, 'screen-saver');
+          overlay.show();
+          if (display.id === primaryId) {
+            overlay.focus();
+          }
+        })
+        .catch(() => {
+          cancelPendingRegionCapture('Failed to open region selection overlay.');
+        });
     }
   });
 }
@@ -102,26 +458,259 @@ function pushCompanionState(extra?: Record<string, any>): void {
   }
 }
 
-/**
- * Mutual Visibility Rule:
- * NEVER show both Main App window and floating Grok Blob Mini Island at the same time.
- * Mini Island is strictly for Mini Mode / background PC tasks when the Main App is hidden.
- */
-async function enterMiniMode(): Promise<void> {
+function getCompanionStore(): CompanionStateStore {
+  if (!companionStateStore) {
+    companionStateStore = new CompanionStateStore(app.getPath('userData'));
+  }
+  return companionStateStore;
+}
+
+function getAllDisplayWorkAreas(): { areas: DisplayWorkArea[]; primary: DisplayWorkArea } {
+  const displays = screen.getAllDisplays();
+  const primaryDisplay = screen.getPrimaryDisplay();
+  const areas = displays.map((d) => ({ ...d.workArea }));
+  const primary = { ...primaryDisplay.workArea };
+  return { areas, primary };
+}
+
+function getClampedCompanionBounds(
+  targetWidth?: number,
+  targetHeight?: number,
+  overrideX?: number | null,
+  overrideY?: number | null
+): CompanionBounds {
+  const storeState = getCompanionStore().getState();
+  const current =
+    companionWindow && !companionWindow.isDestroyed() ? companionWindow.getBounds() : null;
+  const { areas, primary } = getAllDisplayWorkAreas();
+  // Prefer persisted dragged coordinates when available so expand/collapse near screen edges never drifts
+  const anchorX = overrideX !== undefined ? overrideX : storeState.x !== null ? storeState.x : current ? current.x : null;
+  const anchorY = overrideY !== undefined ? overrideY : storeState.y !== null ? storeState.y : current ? current.y : null;
+  return clampCompanionBounds(
+    {
+      x: anchorX,
+      y: anchorY,
+      width: targetWidth ?? current?.width ?? DEFAULT_COMPANION_WIDTH,
+      height: targetHeight ?? current?.height ?? DEFAULT_COMPANION_HEIGHT,
+    },
+    areas,
+    primary
+  );
+}
+
+function getFloatingCompanionState(): CompanionFloatingState {
+  const store = getCompanionStore().getState();
+  const visible = Boolean(
+    companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()
+  );
+  const bounds = getClampedCompanionBounds();
+  const shortcutStatus = companionShortcuts.getStatus();
+  return {
+    enabled: store.enabled,
+    visible,
+    launchOnStartup: store.launchOnStartup,
+    bounds,
+    shortcut: store.shortcut || shortcutStatus.shortcut,
+    shortcutRegistered: shortcutStatus.shortcutRegistered,
+    shortcutConflict: shortcutStatus.shortcutConflict,
+    shortcutError: shortcutStatus.shortcutError ?? null,
+  };
+}
+
+function pushFloatingStateToMain(): void {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send('companion:state-update', {
+      type: 'floating_state',
+      state: getFloatingCompanionState(),
+    });
+  }
+}
+
+function reclampFloatingCompanionIfOpen(): void {
+  if (!companionWindow || companionWindow.isDestroyed()) return;
+  const cur = companionWindow.getBounds();
+  const clamped = getClampedCompanionBounds(cur.width, cur.height, cur.x, cur.y);
+  companionWindow.setBounds(clamped);
+  getCompanionStore().setPosition(clamped.x, clamped.y);
+  pushFloatingStateToMain();
+}
+
+async function showFloatingCompanion(): Promise<CompanionFloatingState> {
+  const store = getCompanionStore();
+  if (!store.getState().enabled) {
+    return getFloatingCompanionState();
+  }
   if (!companionWindow || companionWindow.isDestroyed()) {
     await createCompanionWindow();
   }
-  if (mainWindow && !mainWindow.isDestroyed() && mainWindow.isVisible()) {
-    mainWindow.hide();
+  if (companionWindow && !companionWindow.isDestroyed()) {
+    const cur = companionWindow.getBounds();
+    const clamped = getClampedCompanionBounds(cur.width, cur.height);
+    companionWindow.setBounds(clamped);
+    companionWindow.showInactive();
+    pushCompanionState();
+  }
+  pushFloatingStateToMain();
+  return getFloatingCompanionState();
+}
+
+function hideFloatingCompanion(): CompanionFloatingState {
+  if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
+    companionWindow.hide();
+  }
+  pushFloatingStateToMain();
+  return getFloatingCompanionState();
+}
+
+async function toggleFloatingCompanion(): Promise<CompanionFloatingState> {
+  if (!getCompanionStore().getState().enabled) {
+    return getFloatingCompanionState();
+  }
+  if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
+    return hideFloatingCompanion();
+  }
+  return showFloatingCompanion();
+}
+
+function syncFloatingShortcut(): void {
+  const storeState = getCompanionStore().getState();
+  const current = companionShortcuts.getStatus();
+  if (storeState.shortcut && storeState.shortcut !== current.shortcut) {
+    companionShortcuts.setAccelerator(storeState.shortcut, storeState.enabled, globalShortcut, () => {
+      void toggleFloatingCompanion();
+    });
+    return;
+  }
+  companionShortcuts.sync(storeState.enabled, globalShortcut, () => {
+    void toggleFloatingCompanion();
+  });
+}
+
+async function setFloatingCompanionEnabled(enabled: boolean): Promise<CompanionFloatingState> {
+  const store = getCompanionStore();
+  store.setEnabled(Boolean(enabled));
+  syncFloatingShortcut();
+  if (enabled) {
+    await showFloatingCompanion();
+  } else {
+    hideFloatingCompanion();
+  }
+  return getFloatingCompanionState();
+}
+
+function setFloatingCompanionLaunchOnStartup(launchOnStartup: boolean): CompanionFloatingState {
+  getCompanionStore().setLaunchOnStartup(Boolean(launchOnStartup));
+  pushFloatingStateToMain();
+  return getFloatingCompanionState();
+}
+
+function setFloatingCompanionShortcut(rawShortcut: string): {
+  ok: boolean;
+  error?: string;
+  state: CompanionFloatingState;
+} {
+  const validated = validateCompanionShortcut(rawShortcut);
+  if (!validated.valid || !validated.accelerator) {
+    return {
+      ok: false,
+      error: validated.error || 'Invalid shortcut combination.',
+      state: getFloatingCompanionState(),
+    };
+  }
+
+  const store = getCompanionStore();
+  const storeState = store.getState();
+  const result = companionShortcuts.setAccelerator(
+    validated.accelerator,
+    storeState.enabled,
+    globalShortcut,
+    () => {
+      void toggleFloatingCompanion();
+    }
+  );
+
+  if (!result.ok) {
+    pushFloatingStateToMain();
+    return {
+      ok: false,
+      error: result.error || `${validated.accelerator} conflicts with another application.`,
+      state: getFloatingCompanionState(),
+    };
+  }
+
+  store.setShortcut(result.shortcut);
+  refreshTrayMenu();
+  pushFloatingStateToMain();
+  return { ok: true, state: getFloatingCompanionState() };
+}
+
+function clearMiniIdleTimer(): void {
+  if (miniIdleTimer) {
+    clearTimeout(miniIdleTimer);
+    miniIdleTimer = null;
+  }
+}
+
+function scheduleMiniIdleUnload(): void {
+  clearMiniIdleTimer();
+  miniIdleTimer = setTimeout(async () => {
+    const inMini = !mainWindow || mainWindow.isDestroyed();
+    if (!inMini || isGenerationBusy || isExplicitQuitting) return;
+    try {
+      await fetch(`${processMgr.getBackendBaseUrl()}/api/ai/unload-idle`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'X-NEXUS-Token': SESSION_TOKEN,
+        },
+        body: JSON.stringify({
+          idle_seconds: Math.round(MINI_IDLE_UNLOAD_MS / 1000),
+          reason: 'mini_mode_idle',
+        }),
+      });
+    } catch (_) {}
+  }, MINI_IDLE_UNLOAD_MS);
+}
+
+/**
+ * Mutual Visibility & RAM-Saver Rule:
+ * NEVER show both Main App window and floating Mini Blob at the same time.
+ * Entering Mini Mode CLOSES the main window (refusing mid-generation) so its Chromium
+ * renderer memory is freed cleanly, keeping only the minimal companion shell.
+ */
+async function enterMiniMode(): Promise<void> {
+  if (isGenerationBusy) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('companion:state-update', {
+        type: 'mini_mode_blocked',
+        reason: 'Finish or stop active generation before entering Mini Mode.',
+      });
+    }
+    return;
+  }
+  if (!companionWindow || companionWindow.isDestroyed()) {
+    await createCompanionWindow();
   }
   if (companionWindow && !companionWindow.isDestroyed()) {
     companionWindow.showInactive();
     pushCompanionState();
   }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    isEnteringMiniMode = true;
+    mainWindow.close();
+  }
+  scheduleMiniIdleUnload();
 }
 
 async function enterMainMode(): Promise<void> {
-  if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
+  clearMiniIdleTimer();
+  isEnteringMiniMode = false;
+  if (
+    !getCompanionStore().getState().enabled &&
+    companionWindow &&
+    !companionWindow.isDestroyed() &&
+    companionWindow.isVisible()
+  ) {
     companionWindow.hide();
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
@@ -168,8 +757,13 @@ async function createMainWindow(): Promise<void> {
   }
 
   mainWindow.once('ready-to-show', () => {
-    // Keep companion hidden whenever main app opens
-    if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
+    // Keep companion hidden only when floating MINI BLOB is not explicitly enabled
+    if (
+      !getCompanionStore().getState().enabled &&
+      companionWindow &&
+      !companionWindow.isDestroyed() &&
+      companionWindow.isVisible()
+    ) {
       companionWindow.hide();
     }
     mainWindow?.show();
@@ -184,26 +778,31 @@ async function createMainWindow(): Promise<void> {
   });
 
   mainWindow.on('restore', () => {
-    if (companionWindow && !companionWindow.isDestroyed() && companionWindow.isVisible()) {
+    if (
+      !getCompanionStore().getState().enabled &&
+      companionWindow &&
+      !companionWindow.isDestroyed() &&
+      companionWindow.isVisible()
+    ) {
       companionWindow.hide();
     }
   });
 
   mainWindow.on('close', (event) => {
-    if (isExplicitQuitting) {
+    if (isEnteringMiniMode) {
+      isEnteringMiniMode = false;
       return;
     }
-    // Closing the main window exits NEXUS cleanly (never leave Mini Dynamic Island orphaned).
+    if (isExplicitQuitting) return;
     event.preventDefault();
     isExplicitQuitting = true;
+    clearMiniIdleTimer();
     if (companionWindow && !companionWindow.isDestroyed()) {
       companionWindow.hide();
       companionWindow.destroy();
       companionWindow = null;
     }
-    void processMgr.stopAll().finally(() => {
-      app.quit();
-    });
+    void processMgr.stopAll().finally(() => app.quit());
   });
 
   mainWindow.on('closed', () => {
@@ -212,16 +811,16 @@ async function createMainWindow(): Promise<void> {
 }
 
 async function createCompanionWindow(): Promise<void> {
-  const primaryDisplay = screen.getPrimaryDisplay();
-  const { width } = primaryDisplay.workAreaSize;
-  const startWidth = 272;
-  const startHeight = 60;
+  const initialBounds = getClampedCompanionBounds(
+    DEFAULT_COMPANION_WIDTH,
+    DEFAULT_COMPANION_HEIGHT
+  );
 
   companionWindow = new BrowserWindow({
-    width: startWidth,
-    height: startHeight,
-    x: Math.round((width - startWidth) / 2),
-    y: 16,
+    width: initialBounds.width,
+    height: initialBounds.height,
+    x: initialBounds.x,
+    y: initialBounds.y,
     frame: false,
     transparent: true,
     alwaysOnTop: true,
@@ -234,16 +833,11 @@ async function createCompanionWindow(): Promise<void> {
       nodeIntegration: false,
       sandbox: true,
     },
-    show: false, // Hidden by default so Main App never overlaps with Blob!
+    show: false, // Hidden by default until explicitly enabled or toggled!
   });
 
   installNavigationGuards(companionWindow);
-
-  if (isDev) {
-    await companionWindow.loadURL('http://localhost:5173/#companion');
-  } else {
-    await companionWindow.loadFile(DIST_INDEX_PATH, { hash: 'companion' });
-  }
+  await companionWindow.loadFile(COMPANION_HTML_PATH);
 
   companionWindow.on('closed', () => {
     companionWindow = null;
@@ -335,6 +929,49 @@ function buildCosmicTrayPng(size: number = 16): Buffer {
   ]);
 }
 
+function buildTrayMenu(): Menu {
+  const configuredShortcut = getCompanionStore().getState().shortcut || 'Ctrl+Shift+M';
+  return Menu.buildFromTemplate([
+    {
+      label: 'Open NEXUS Workspace',
+      click: () => {
+        void enterMainMode();
+      },
+    },
+    {
+      label: 'Mini Dynamic Island (Background)',
+      click: () => {
+        void enterMiniMode();
+      },
+    },
+    {
+      label: `Toggle Floating MINI BLOB (${configuredShortcut})`,
+      click: () => {
+        const cur = getCompanionStore().getState();
+        if (!cur.enabled) {
+          void setFloatingCompanionEnabled(true);
+        } else {
+          void toggleFloatingCompanion();
+        }
+      },
+    },
+    { type: 'separator' },
+    {
+      label: 'Quit NEXUS Cleanly',
+      click: async () => {
+        isExplicitQuitting = true;
+        await processMgr.stopAll();
+        app.quit();
+      },
+    },
+  ]);
+}
+
+function refreshTrayMenu(): void {
+  if (!tray) return;
+  tray.setContextMenu(buildTrayMenu());
+}
+
 function createTray(): void {
   if (tray) return;
   let icon = fs.existsSync(ICON_ICO_PATH)
@@ -350,32 +987,7 @@ function createTray(): void {
     return;
   }
   tray.setToolTip('NEXUS Personal AI OS (Alt+Space to toggle Mini Blob)');
-
-  const menu = Menu.buildFromTemplate([
-    {
-      label: 'Open NEXUS Workspace',
-      click: () => {
-        void enterMainMode();
-      },
-    },
-    {
-      label: 'Mini Dynamic Island (Background)',
-      click: () => {
-        void enterMiniMode();
-      },
-    },
-    { type: 'separator' },
-    {
-      label: 'Quit NEXUS Cleanly',
-      click: async () => {
-        isExplicitQuitting = true;
-        await processMgr.stopAll();
-        app.quit();
-      },
-    },
-  ]);
-
-  tray.setContextMenu(menu);
+  tray.setContextMenu(buildTrayMenu());
   tray.on('double-click', () => {
     void enterMainMode();
   });
@@ -420,6 +1032,33 @@ ipcMain.handle('system:metrics', async (event) => {
   } catch (err: any) {
     return { status: 'offline', error: err.message };
   }
+});
+
+ipcMain.handle('system:process-memory', (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC request');
+  }
+  const metrics = app.getAppMetrics();
+  let totalWorkingSetKb = 0;
+  let rendererWorkingSetKb = 0;
+  for (const proc of metrics) {
+    const ws = proc.memory?.workingSetSize || 0;
+    totalWorkingSetKb += ws;
+    if (proc.type === 'Tab') {
+      rendererWorkingSetKb += ws;
+    }
+  }
+  return {
+    total_working_set_mb: Number((totalWorkingSetKb / 1024).toFixed(1)),
+    renderer_mb: Number((rendererWorkingSetKb / 1024).toFixed(1)),
+    total_private_mb: Number((rendererWorkingSetKb / 1024).toFixed(1)),
+    process_count: metrics.length,
+  };
+});
+
+ipcMain.on('app:set-busy', (event, rawBusy: unknown) => {
+  if (!isTrustedRendererFrame(event)) return;
+  isGenerationBusy = Boolean(rawBusy);
 });
 
 // Explicit user-triggered Clipboard & File/Folder Read-Only Helpers (never runs passively)
@@ -578,6 +1217,8 @@ ipcMain.on('app:exit', async (event) => {
   if (!isTrustedRendererFrame(event)) return;
   if (isExplicitQuitting) return;
   isExplicitQuitting = true;
+  cancelPendingRegionCapture();
+  captureStaging.clear();
   if (companionWindow && !companionWindow.isDestroyed()) {
     companionWindow.hide();
     companionWindow.destroy();
@@ -606,6 +1247,7 @@ ipcMain.on('companion:close', (event) => {
   if (!isTrustedRendererFrame(event)) return;
   if (companionWindow && !companionWindow.isDestroyed()) {
     companionWindow.hide();
+    pushFloatingStateToMain();
   }
 });
 
@@ -623,39 +1265,231 @@ ipcMain.on('companion:resize', (event, rawArg: unknown) => {
   if (!companionWindow || companionWindow.isDestroyed()) return;
 
   let expanded = false;
-  let reqWidth = 272;
-  let reqHeight = 60;
+  let reqWidth = DEFAULT_COMPANION_WIDTH;
+  let reqHeight = DEFAULT_COMPANION_HEIGHT;
   if (typeof rawArg === 'boolean') {
     expanded = rawArg;
-    reqWidth = expanded ? 380 : 272;
-    reqHeight = expanded ? 176 : 60;
+    reqWidth = expanded ? 236 : DEFAULT_COMPANION_WIDTH;
+    reqHeight = expanded ? 224 : DEFAULT_COMPANION_HEIGHT;
   } else if (rawArg && typeof rawArg === 'object') {
     const obj = rawArg as { expanded?: unknown; width?: unknown; height?: unknown };
     expanded = Boolean(obj.expanded);
+    const defaultW = expanded ? 236 : DEFAULT_COMPANION_WIDTH;
+    const defaultH = expanded ? 224 : DEFAULT_COMPANION_HEIGHT;
     reqWidth =
       typeof obj.width === 'number' && Number.isFinite(obj.width)
-        ? Math.max(272, Math.min(440, Math.round(obj.width)))
-        : expanded
-        ? 380
-        : 272;
+        ? Math.max(MIN_COMPANION_WIDTH, Math.min(MAX_COMPANION_WIDTH, Math.round(obj.width)))
+        : defaultW;
     reqHeight =
       typeof obj.height === 'number' && Number.isFinite(obj.height)
-        ? Math.max(60, Math.min(380, Math.round(obj.height)))
-        : expanded
-        ? 176
-        : 60;
+        ? Math.max(MIN_COMPANION_HEIGHT, Math.min(MAX_COMPANION_HEIGHT, Math.round(obj.height)))
+        : defaultH;
   } else {
     return;
   }
 
-  const { width } = screen.getPrimaryDisplay().workAreaSize;
-  const targetWidth = expanded ? reqWidth : 272;
-  const targetHeight = expanded ? reqHeight : 60;
-  const x = Math.round((width - targetWidth) / 2);
+  const clamped = getClampedCompanionBounds(reqWidth, reqHeight);
 
   companionWindow.setResizable(true);
-  companionWindow.setBounds({ x, y: 16, width: targetWidth, height: targetHeight });
+  companionWindow.setBounds(clamped);
   companionWindow.setResizable(false);
+});
+
+ipcMain.handle('companion:get-state', (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:get-state request');
+  }
+  return getFloatingCompanionState();
+});
+
+ipcMain.handle('companion:set-enabled', async (event, rawEnabled: unknown) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:set-enabled request');
+  }
+  if (typeof rawEnabled !== 'boolean') {
+    throw new Error('Invalid companion:set-enabled payload');
+  }
+  return setFloatingCompanionEnabled(rawEnabled);
+});
+
+ipcMain.handle('companion:toggle-floating', async (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:toggle-floating request');
+  }
+  return toggleFloatingCompanion();
+});
+
+ipcMain.handle('companion:show-floating', async (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:show-floating request');
+  }
+  return showFloatingCompanion();
+});
+
+ipcMain.handle('companion:hide-floating', (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:hide-floating request');
+  }
+  return hideFloatingCompanion();
+});
+
+ipcMain.handle('companion:move', async (event, rawPos: unknown) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:move request');
+  }
+  if (!rawPos || typeof rawPos !== 'object') {
+    throw new Error('Invalid companion:move payload');
+  }
+  const pos = rawPos as { x?: unknown; y?: unknown; dx?: unknown; dy?: unknown };
+  if (!companionWindow || companionWindow.isDestroyed()) {
+    await createCompanionWindow();
+  }
+  const cur = companionWindow!.getBounds();
+  let nextX = cur.x;
+  let nextY = cur.y;
+  if (typeof pos.x === 'number' && Number.isFinite(pos.x) && typeof pos.y === 'number' && Number.isFinite(pos.y)) {
+    nextX = pos.x;
+    nextY = pos.y;
+  } else if (typeof pos.dx === 'number' && Number.isFinite(pos.dx) && typeof pos.dy === 'number' && Number.isFinite(pos.dy)) {
+    nextX = cur.x + pos.dx;
+    nextY = cur.y + pos.dy;
+  } else {
+    throw new Error('companion:move requires finite x/y or dx/dy coordinates');
+  }
+  const clamped = getClampedCompanionBounds(cur.width, cur.height, nextX, nextY);
+  companionWindow!.setPosition(clamped.x, clamped.y);
+  getCompanionStore().setPosition(clamped.x, clamped.y);
+  pushFloatingStateToMain();
+  return clamped;
+});
+
+ipcMain.handle('companion:set-launch-on-startup', (event, rawLaunchOnStartup: unknown) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:set-launch-on-startup request');
+  }
+  if (typeof rawLaunchOnStartup !== 'boolean') {
+    throw new Error('Invalid companion:set-launch-on-startup payload');
+  }
+  return setFloatingCompanionLaunchOnStartup(rawLaunchOnStartup);
+});
+
+ipcMain.handle('companion:set-shortcut', (event, rawShortcut: unknown) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:set-shortcut request');
+  }
+  if (typeof rawShortcut !== 'string') {
+    throw new Error('Invalid companion:set-shortcut payload');
+  }
+  return setFloatingCompanionShortcut(rawShortcut);
+});
+
+ipcMain.handle('companion:vision-status', (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:vision-status request');
+  }
+  return getPhase1VisionCapabilities();
+});
+
+ipcMain.handle('companion:capture-sources', async (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:capture-sources request');
+  }
+  return listUserSelectableCaptureSources();
+});
+
+ipcMain.handle('companion:capture-execute', async (event, rawReq: unknown) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:capture-execute request');
+  }
+  if (!rawReq || typeof rawReq !== 'object') {
+    return { ok: false, error: 'Invalid capture request.' };
+  }
+  const req = rawReq as { mode?: unknown; sourceId?: unknown };
+  if (req.mode !== 'display' && req.mode !== 'window') {
+    return { ok: false, error: 'Unsupported capture mode.' };
+  }
+  if (typeof req.sourceId !== 'string' || !req.sourceId.trim()) {
+    return { ok: false, error: 'Missing target source ID.' };
+  }
+  return captureOnceIntoStaging({
+    mode: req.mode,
+    sourceId: req.sourceId.trim(),
+  });
+});
+
+ipcMain.handle('companion:capture-start-region', (event) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:capture-start-region request');
+  }
+  return startRegionCaptureSession();
+});
+
+ipcMain.handle('companion:capture-confirm', (event, rawReq: unknown) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:capture-confirm request');
+  }
+  if (!rawReq || typeof rawReq !== 'object') {
+    return { ok: false, error: 'Invalid confirm payload.' };
+  }
+  const captureId = (rawReq as { captureId?: unknown }).captureId;
+  if (typeof captureId !== 'string' || !captureId.trim()) {
+    return { ok: false, error: 'captureId is required.' };
+  }
+  return captureStaging.confirm(captureId.trim());
+});
+
+ipcMain.handle('companion:capture-discard', (event, rawReq: unknown) => {
+  if (!isTrustedRendererFrame(event)) {
+    throw new Error('Unauthorized IPC companion:capture-discard request');
+  }
+  const captureId =
+    rawReq && typeof rawReq === 'object' && typeof (rawReq as { captureId?: unknown }).captureId === 'string'
+      ? String((rawReq as { captureId: string }).captureId).trim()
+      : undefined;
+  return { ok: captureStaging.discard(captureId) };
+});
+
+ipcMain.handle('region-select:submit', async (event, rawRegion: unknown) => {
+  if (!isTrustedRegionSelectorFrame(event)) {
+    throw new Error('Unauthorized IPC region-select:submit request');
+  }
+  const norm = normalizeRegionRect(rawRegion);
+  const pending = pendingRegionCapture;
+  pendingRegionCapture = null;
+  closeAllRegionOverlays();
+
+  if (!pending) {
+    return { ok: false };
+  }
+  if (!norm.ok || !norm.rect) {
+    if (pending.restoreCompanion && companionWindow && !companionWindow.isDestroyed()) {
+      companionWindow.showInactive();
+    }
+    pending.resolve({ ok: false, error: norm.error || 'Invalid region coordinates.' });
+    return { ok: false, error: norm.error || 'Invalid region coordinates.' };
+  }
+
+  // Allow Windows compositor to drop overlay tint before grabbing screen pixels
+  await waitMs(75);
+  const result = await captureOnceIntoStaging({
+    mode: 'region',
+    regionRect: norm.rect,
+  });
+
+  if (pending.restoreCompanion && companionWindow && !companionWindow.isDestroyed()) {
+    companionWindow.showInactive();
+    pushCompanionState();
+  }
+  pending.resolve(result);
+  return { ok: result.ok };
+});
+
+ipcMain.handle('region-select:cancel', (event) => {
+  if (!isTrustedRegionSelectorFrame(event)) {
+    throw new Error('Unauthorized IPC region-select:cancel request');
+  }
+  cancelPendingRegionCapture();
+  return { ok: true };
 });
 
 ipcMain.on('companion:background-task', (event, rawTask: unknown) => {
@@ -689,6 +1523,9 @@ ipcMain.on('companion:action', (event, rawData: unknown) => {
   const candidate = rawData as { action?: unknown; payload?: unknown };
   if (typeof candidate.action !== 'string' || !ALLOWED_COMPANION_ACTIONS.has(candidate.action)) {
     return;
+  }
+  if (!mainWindow || mainWindow.isDestroyed()) {
+    scheduleMiniIdleUnload();
   }
 
   if (candidate.action === 'open_main') {
@@ -736,6 +1573,15 @@ app.whenReady().then(async () => {
   await createMainWindow();
   await createCompanionWindow();
   createTray();
+  syncFloatingShortcut();
+  const initialCompanionState = getCompanionStore().getState();
+  if (initialCompanionState.enabled && initialCompanionState.launchOnStartup) {
+    await showFloatingCompanion();
+  }
+
+  screen.on('display-added', reclampFloatingCompanionIfOpen);
+  screen.on('display-removed', reclampFloatingCompanionIfOpen);
+  screen.on('display-metrics-changed', reclampFloatingCompanionIfOpen);
 
   // Global hotkey Alt+Space toggles cleanly between Mini Dynamic Island & Main Window
   try {
@@ -774,6 +1620,8 @@ app.on('will-quit', () => {
 
 app.on('before-quit', async () => {
   isExplicitQuitting = true;
+  cancelPendingRegionCapture();
+  captureStaging.clear();
   if (companionWindow && !companionWindow.isDestroyed()) {
     companionWindow.hide();
     companionWindow.destroy();
@@ -783,6 +1631,10 @@ app.on('before-quit', async () => {
 });
 
 app.on('window-all-closed', async () => {
+  if (!isExplicitQuitting && companionWindow && !companionWindow.isDestroyed()) {
+    return;
+  }
+  clearMiniIdleTimer();
   await processMgr.stopAll();
   app.quit();
 });
