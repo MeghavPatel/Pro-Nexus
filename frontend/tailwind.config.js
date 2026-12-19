@@ -4,49 +4,50 @@ export default {
     "./index.html",
     "./src/**/*.{js,ts,jsx,tsx}",
   ],
-  darkMode: 'class',
   theme: {
     extend: {
       colors: {
+        pearl: {
+          DEFAULT: '#E8EAEE',
+          warm: '#F6EEE0',
+          glass: 'rgba(255, 255, 255, 0.36)',
+          card: 'rgba(255, 255, 255, 0.78)',
+          elevated: 'rgba(255, 255, 255, 0.90)',
+        },
         obsidian: {
-          DEFAULT: '#0B0C10',
-          50: '#1A1C23',
-          100: '#161820',
-          200: '#12141A',
-          300: '#0E1015',
-          400: '#0B0C10',
+          DEFAULT: '#111317',
+          soft: '#181A20',
+          pill: 'rgba(24, 25, 29, 0.92)',
+          muted: '#262932',
         },
-        surface: {
-          DEFAULT: 'rgba(18, 20, 29, 0.72)',
-          elevated: '#161922',
-          hover: '#1E2330',
-          border: 'rgba(255, 255, 255, 0.08)',
-          'border-active': 'rgba(157, 140, 255, 0.35)',
+        ink: {
+          DEFAULT: '#141518',
+          muted: '#5C6068',
+          subtle: '#8B909A',
         },
-        lavender: {
-          DEFAULT: '#9D8CFF',
-          glow: 'rgba(157, 140, 255, 0.15)',
-          light: '#BDB2FF',
-          dark: '#6C5CE7',
+        icy: {
+          DEFAULT: '#38BDF8',
+          soft: 'rgba(56, 189, 248, 0.16)',
+          deep: '#0071A4',
         },
-        nexus: {
-          text: '#F0F1F7',
-          muted: '#8E93A6',
-          dim: '#55596D',
-        }
       },
       fontFamily: {
-        sans: ['Inter', 'system-ui', '-apple-system', 'sans-serif'],
+        sans: ['Inter', 'system-ui', '-apple-system', 'Segoe UI', 'sans-serif'],
         mono: ['JetBrains Mono', 'Fira Code', 'Consolas', 'monospace'],
       },
-      backdropBlur: {
-        xs: '2px',
+      borderRadius: {
+        shell: '28px',
+        bento: '22px',
+        inner: '14px',
       },
       boxShadow: {
-        'glass': '0 8px 32px 0 rgba(0, 0, 0, 0.37)',
-        'lavender-glow': '0 0 20px -3px rgba(157, 140, 255, 0.25)',
-      }
+        'spatial-shell': '0 28px 70px -18px rgba(17, 19, 23, 0.16), 0 4px 18px rgba(17, 19, 23, 0.06), inset 0 1px 0 rgba(255, 255, 255, 0.92)',
+        'glass-card': '0 10px 30px -12px rgba(17, 19, 23, 0.09), inset 0 1px 0 rgba(255, 255, 255, 0.95)',
+        'obsidian-card': '0 16px 36px -12px rgba(17, 19, 23, 0.35), inset 0 1px 0 rgba(255, 255, 255, 0.12)',
+        'island': '0 14px 34px -8px rgba(17, 19, 23, 0.38), inset 0 1px 0 rgba(255, 255, 255, 0.18)',
+        'composer': '0 16px 34px -10px rgba(17, 19, 23, 0.32), inset 0 1px 0 rgba(255, 255, 255, 0.16)',
+      },
     },
   },
   plugins: [],
-}
+};

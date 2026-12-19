@@ -1,5 +1,71 @@
-export type NavigationTab = 'chat' | 'projects' | 'discovery' | 'research' | 'actions' | 'memory' | 'settings';
+export type NavigationTab =
+  | 'today'
+  | 'chat'
+  | 'voice'
+  | 'messages'
+  | 'projects'
+  | 'discovery'
+  | 'research'
+  | 'actions'
+  | 'memory'
+  | 'settings';
 export type ApprovalScope = 'once' | 'session' | 'always';
+
+export type OwlMood = 'calm' | 'focused' | 'happy' | 'caring' | 'alert' | 'listening';
+
+export interface ScheduleBlock {
+  id: string;
+  time: string;
+  title: string;
+  source: 'email' | 'message' | 'calendar' | 'focus';
+  duration: string;
+  status: 'done' | 'current' | 'upcoming';
+}
+
+export interface MeetingReminder {
+  id: string;
+  time: string;
+  title: string;
+  startsIn: string;
+  participants: string;
+  isUrgent?: boolean;
+}
+
+export interface ImportantTask {
+  id: string;
+  title: string;
+  completed: boolean;
+  priority: 'high' | 'normal';
+  dueLabel?: string;
+}
+
+export interface MessageSummaryItem {
+  id: string;
+  sender: string;
+  channel: 'Email' | 'Slack' | 'WhatsApp' | 'System';
+  topic: string;
+  summary: string;
+  unreadCount: number;
+  timeLabel: string;
+  urgency: 'high' | 'normal';
+}
+
+export interface ActionLogEntry {
+  id: string;
+  time: string;
+  action: string;
+  target: string;
+  result: string;
+  status: 'undoable' | 'locked' | 'undone';
+}
+
+export interface RoutineItem {
+  id: string;
+  title: string;
+  trigger: string;
+  stepsSummary: string;
+  approved: boolean;
+}
 
 export interface ModelBenchmarkEntry {
   model: string;
@@ -675,6 +741,7 @@ export interface NexusBridge {
     getMetrics: () => Promise<any>;
     exitApp: () => void;
     minimizeApp: () => void;
+    toggleMaximize?: () => void;
     toggleCompanion: () => void;
     enterMiniMode?: () => void;
     enterMainMode?: () => void;
@@ -689,6 +756,7 @@ export interface NexusBridge {
     onStateChange: (callback: (state: any) => void) => () => void;
     sendAction: (action: string, payload?: any) => void;
     setExpanded?: (opts: boolean | { expanded: boolean; width?: number; height?: number }) => void;
+    moveBy?: (dx: number, dy: number) => void;
     close?: () => void;
     reportBackgroundTask?: (task: BackgroundTaskState) => void;
   };

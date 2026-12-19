@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
@@ -36,73 +35,89 @@ async function importTsxModule(relativeSrcPath) {
   }
 }
 
-test('GrokBlob renders idle, listening, and processing SVG states cleanly', async () => {
-  const { GrokBlob } = await importTsxModule('src/components/companion/GrokBlob.tsx');
-
-  const idleHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(GrokBlob, { state: 'idle', size: 'sm' }));
-  assert.ok(idleHtml.includes('<svg'), 'Idle GrokBlob must render SVG orb');
-  assert.equal(idleHtml.includes('animate-grok-swirl'), false, 'Idle orb must not swirl unnecessarily');
-
-  const listeningHtml = ReactDOMServer.renderToStaticMarkup(
-    React.createElement(GrokBlob, { state: 'listening', size: 'md' })
-  );
-  assert.ok(listeningHtml.includes('animate-grok-swirl'), 'Listening orb should activate cosmic swirl');
-
-  const processingHtml = ReactDOMServer.renderToStaticMarkup(
-    React.createElement(GrokBlob, { state: 'processing', size: 'lg' })
-  );
-  assert.ok(processingHtml.includes('width="52"'), 'Large GrokBlob must render 52px container');
-});
-
-test('DynamicIsland renders standby pill and ActionLogView renders audit header', async () => {
+test('Light Spatial Glass UI components render cleanly', async () => {
   globalThis.window = {
     location: { hash: '' },
     nexusAPI: { companion: { onStateChange: () => () => {} } },
   };
   const { DynamicIsland } = await importTsxModule('src/components/companion/DynamicIsland.tsx');
-  const { ActionLogView } = await importTsxModule('src/components/actions/ActionLogView.tsx');
+  const { TodayDashboard } = await importTsxModule('src/components/today/TodayDashboard.tsx');
+  const { ActionsTimelineView } = await importTsxModule('src/components/actions/ActionsTimelineView.tsx');
   const { MemoryManager } = await importTsxModule('src/components/memory/MemoryManager.tsx');
   const { ProjectList } = await importTsxModule('src/components/projects/ProjectList.tsx');
   const { Header } = await importTsxModule('src/components/layout/Header.tsx');
+  const { SettingsView } = await importTsxModule('src/components/settings/SettingsView.tsx');
 
   const islandHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(DynamicIsland, {}));
-  assert.ok(islandHtml.includes('NEXUS Background'), 'Collapsed DynamicIsland should display default status');
-  assert.ok(islandHtml.includes('Click to expand'), 'Collapsed pill should advertise click/double-click action');
+  assert.ok(islandHtml.includes('Ready'), 'Collapsed DynamicIsland should display Ready status');
 
-  const actionHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(ActionLogView, {}));
-  assert.ok(actionHtml.includes('Level 2 Action Log &amp; Allowlist'), 'ActionLogView should display header');
-  assert.ok(actionHtml.includes('Prompt-Injection Guarded'), 'ActionLogView should display safety guarantee');
+  const todayHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(TodayDashboard, {
+      briefingTitle: 'Morning Briefing',
+      briefingBody: 'Schedule synced',
+      schedule: [],
+      onRefreshSchedule: () => {},
+      meetings: [],
+      tasks: [],
+      onToggleTask: () => {},
+      onAddTask: () => {},
+      messagesSummary: [],
+      onOpenMessages: () => {},
+      onOpenVoiceStudio: () => {},
+      onOpenFullChat: () => {},
+      focusMode: false,
+      searchQuery: '',
+    })
+  );
+  assert.ok(todayHtml.includes('Full-Day Work Schedule'), 'TodayDashboard should render work schedule');
+  assert.ok(todayHtml.includes('Voice Access'), 'TodayDashboard should render right-side Voice Access');
+
+  const actionHtml = ReactDOMServer.renderToStaticMarkup(
+    React.createElement(ActionsTimelineView, {
+      actions: [],
+      onUndoAction: () => {},
+      routines: [],
+      onToggleRoutine: () => {},
+      onRunRoutine: () => {},
+    })
+  );
+  assert.ok(actionHtml.includes('Activity Timeline'), 'ActionsTimelineView should render timeline');
 
   const memoryHtml = ReactDOMServer.renderToStaticMarkup(React.createElement(MemoryManager, {}));
-  assert.ok(memoryHtml.includes('What I Learned'), 'MemoryManager should render What I Learned tab');
-  assert.ok(memoryHtml.includes('Hybrid ON'), 'MemoryManager should advertise hybrid search toggle');
-  assert.ok(memoryHtml.includes('Sync Vectors'), 'MemoryManager should include explicit vector sync control');
+  assert.ok(memoryHtml.includes('Personal Preferences'), 'MemoryManager should render Personal Preferences');
 
   const projectHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(ProjectList, { onSelectProject: () => {}, onStartDiscovery: () => {} })
   );
-  assert.ok(projectHtml.includes('Read-Only Project Folder Helper'), 'ProjectList should render Project Intelligence helper');
+  assert.ok(projectHtml.includes('Guided Discovery'), 'ProjectList should render discovery header');
 
   const headerHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(Header, {
-      onMinimize: () => {},
-      onExit: () => {},
-      onEnterMiniMode: () => {},
-      isInfoPanelOpen: false,
-      onToggleInfoPanel: () => {},
-      providerStatus: null,
-      catalog: [],
-      selectedModel: 'gemma3:1b',
-      autoRouting: true,
-      onToggleAutoRouting: () => {},
-      isBusy: false,
-      confirmedRestrictedModels: {},
-      onSelectModel: () => {},
+      greeting: 'Good morning',
+      searchQuery: '',
+      onSearchChange: () => {},
+      metrics: {
+        cpu_percent: 18,
+        ram_used_gb: 6,
+        ram_total_gb: 16,
+        ram_available_gb: 10,
+        ram_load_percent: 38,
+        status: 'normal',
+        active_tasks_count: 0,
+        can_start_heavy_task: true,
+        timestamp: 0,
+      },
+      activeModel: 'Local 8B',
+      focusMode: false,
+      onToggleFocusMode: () => {},
+      onMinimizeToIsland: () => {},
+      onMinimizeWindow: () => {},
+      onExitRequest: () => {},
+      unreadNotificationsCount: 0,
     })
   );
-  assert.ok(headerHtml.includes('Auto'), 'Header should display Auto routing toggle');
+  assert.ok(headerHtml.includes('Local 8B'), 'Header should display active model telemetry');
 
-  const { SettingsView } = await importTsxModule('src/components/settings/SettingsView.tsx');
   const settingsHtml = ReactDOMServer.renderToStaticMarkup(
     React.createElement(SettingsView, {
       metrics: {
@@ -120,8 +135,7 @@ test('DynamicIsland renders standby pill and ActionLogView renders audit header'
       onExitApp: () => {},
     })
   );
-  assert.ok(settingsHtml.includes('Local AI Speed Benchmarks (On-Demand)'), 'SettingsView should render Benchmarks card');
-  assert.ok(settingsHtml.includes('AI Task Assignment'), 'SettingsView should render Task Assignment card');
+  assert.ok(settingsHtml.includes('Configurable Safety Limits'), 'SettingsView should render Safety Limits');
 });
 
 test('api.ts attaches X-NEXUS-Token and enforces user_typed / shutdown headers', async () => {

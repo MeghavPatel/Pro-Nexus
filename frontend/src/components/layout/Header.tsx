@@ -1,336 +1,179 @@
-import React, { useEffect, useRef, useState } from 'react';
-import {
-  AlertTriangle,
-  CheckCircle2,
-  ChevronDown,
-  FolderOpen,
-  Lock,
-  Minus,
-  PanelRight,
-  PictureInPicture2,
-  Plus,
-  RefreshCw,
-  X,
-  Zap
-} from 'lucide-react';
-import { AIModelCatalogItem, AIProviderStatus } from '../../types';
+import React, { useState } from 'react';
+import { Bell, Maximize2, Minimize2, Minus, Moon, Search, Square, X } from 'lucide-react';
+import { ResourceMetrics } from '../../types';
 
 interface HeaderProps {
-  onMinimize: () => void;
-  onExit: () => void;
-  onEnterMiniMode: () => void;
-  isInfoPanelOpen: boolean;
-  onToggleInfoPanel: () => void;
-  providerStatus: AIProviderStatus | null;
-  catalog: AIModelCatalogItem[];
-  selectedModel: string;
-  autoRouting: boolean;
-  onToggleAutoRouting: () => void;
-  isBusy: boolean;
-  confirmedRestrictedModels: Record<string, boolean>;
-  onSelectModel: (model: AIModelCatalogItem) => void;
-  onRefreshModels?: () => void;
+  greeting: string;
+  searchQuery: string;
+  onSearchChange: (val: string) => void;
+  metrics: ResourceMetrics;
+  activeModel: string;
+  focusMode: boolean;
+  onToggleFocusMode: () => void;
+  onMinimizeToIsland: () => void;
+  onMinimizeWindow: () => void;
+  onExitRequest: () => void;
+  unreadNotificationsCount: number;
 }
 
 export const Header: React.FC<HeaderProps> = ({
-  onMinimize,
-  onExit,
-  onEnterMiniMode,
-  isInfoPanelOpen,
-  onToggleInfoPanel,
-  providerStatus,
-  catalog,
-  selectedModel,
-  autoRouting,
-  onToggleAutoRouting,
-  isBusy,
-  confirmedRestrictedModels,
-  onSelectModel,
-  onRefreshModels,
+  greeting,
+  searchQuery,
+  onSearchChange,
+  metrics,
+  activeModel,
+  focusMode,
+  onToggleFocusMode,
+  onMinimizeToIsland,
+  onMinimizeWindow,
+  onExitRequest,
+  unreadNotificationsCount,
 }) => {
-  const [showExitConfirm, setShowExitConfirm] = useState(false);
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-  const menuRef = useRef<HTMLDivElement | null>(null);
+  const [showNotifs, setShowNotifs] = useState(false);
+  const [isMaximized, setIsMaximized] = useState(false);
 
-  useEffect(() => {
-    const handleOutside = (e: MouseEvent) => {
-      if (menuRef.current && !menuRef.current.contains(e.target as Node)) {
-        setDropdownOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', handleOutside);
-    return () => document.removeEventListener('mousedown', handleOutside);
-  }, []);
-
-  const activeSpec =
-    catalog.find((m) => m.name === selectedModel) ||
-    catalog.find((m) => m.is_chat_allowed) || {
-      name: selectedModel,
-      display_name: 'Gemma 3:1B',
-      role_label: 'General Assistant',
-      is_chat_allowed: true,
-      requires_confirmation: false,
-    };
-
-  const providerLabel =
-    providerStatus?.active_provider_id === 'ollama'
-      ? 'Ollama Local'
-      : providerStatus?.active_provider_id === 'embedded'
-      ? 'Embedded Local'
-      : providerStatus?.is_mock_fallback
-      ? 'Mock Preview'
-      : 'Embedded Local';
-
-  const statusDotClass =
-    providerStatus?.active_provider_id === 'mock' || providerStatus?.is_mock_fallback
-      ? 'bg-amber-400'
-      : 'bg-emerald-400';
-
-  const chatSelectableModels = catalog.filter((m) => m.is_chat_allowed);
+  const shortModel = activeModel.includes('gemma3') ? 'Gemma 3' : activeModel;
 
   return (
-    <>
-      <header className="h-[52px] border-b border-white/[0.07] bg-[#0B0D12] flex items-center justify-between px-4 select-none shrink-0 z-30">
-        {/* Left: Active Model & Runtime Pill + Auto Routing Toggle */}
-        <div className="flex items-center gap-2">
-          <div className="relative" ref={menuRef}>
+    <header className="min-h-[48px] flex items-center justify-between gap-2.5 px-1 shrink-0 select-none electron-drag">
+      {/* Left Greeting */}
+      <div className="min-w-0 hidden xl:flex items-center gap-2 electron-no-drag shrink-0">
+        <h1 className="text-[20px] font-semibold tracking-tight text-ink whitespace-nowrap">
+          {greeting}
+        </h1>
+      </div>
+
+      {/* Center White Search Capsule */}
+      <div className="flex-1 min-w-[150px] max-w-sm electron-no-drag">
+        <div className="glass-pill-light rounded-full p-1 pr-2.5 flex items-center gap-2 focus-within:ring-2 focus-within:ring-obsidian/15 transition-all">
+          <div className="w-6 h-6 rounded-full bg-obsidian text-white flex items-center justify-center shrink-0">
+            <Search className="w-3 h-3" />
+          </div>
+          <input
+            type="text"
+            value={searchQuery}
+            onChange={(e) => onSearchChange(e.target.value)}
+            placeholder="Search mails, tasks..."
+            className="flex-1 min-w-0 bg-transparent text-xs text-ink placeholder-ink-subtle focus:outline-none"
+          />
+          {searchQuery ? (
             <button
-              type="button"
-              disabled={isBusy}
-              onClick={() => {
-                if (isBusy) return;
-                const next = !dropdownOpen;
-                setDropdownOpen(next);
-                if (next) {
-                  onRefreshModels?.();
-                }
-              }}
-              className={`flex items-center gap-2 px-3 py-1.5 rounded-lg border border-white/[0.08] bg-[#131722] hover:bg-[#191E2C] text-[12.5px] text-slate-200 transition-colors ${
-                isBusy ? 'opacity-60 cursor-not-allowed' : 'cursor-pointer'
-              }`}
-              title={isBusy ? 'Model locked during active response' : 'Switch local AI model'}
+              onClick={() => onSearchChange('')}
+              className="text-[10px] text-ink-muted hover:text-ink px-1 shrink-0"
             >
-              <span className={`w-2 h-2 rounded-full ${statusDotClass}`} />
-              <span className="font-medium">{activeSpec.display_name}</span>
-              <span className="text-slate-500">·</span>
-              <span className="text-slate-400">{providerLabel}</span>
-              <ChevronDown className="w-3.5 h-3.5 text-slate-500 ml-0.5" />
+              Clear
             </button>
+          ) : (
+            <span className="text-[10px] font-mono text-ink-subtle hidden md:inline shrink-0">
+              Ctrl+K
+            </span>
+          )}
+        </div>
+      </div>
 
-            {dropdownOpen && !isBusy && (
-              <div className="absolute left-0 mt-2 w-80 rounded-xl bg-[#131722] border border-white/[0.1] shadow-2xl p-1.5 z-50 space-y-1 max-h-96 overflow-y-auto">
-                <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-slate-500 font-semibold flex items-center justify-between">
-                  <span>Local Models (Single-Residence)</span>
-                  <span className="text-[9.5px] text-slate-500">{providerLabel}</span>
-                </div>
-                {(providerStatus?.active_provider_id === 'mock' || providerStatus?.is_mock_fallback) && (
-                  <div className="mx-1.5 mb-1 px-2.5 py-1.5 rounded-lg bg-amber-500/10 border border-amber-500/25 text-[10.5px] text-amber-200 leading-snug">
-                    No live Ollama runtime detected. Drop <code className="font-mono">.gguf</code> models into{' '}
-                    <code className="font-mono">backend/models</code> or install via Ollama, then click Refresh.
-                  </div>
-                )}
-                {chatSelectableModels.map((m) => {
-                  const isActive = m.name === selectedModel;
-                  const needsConfirm = m.requires_confirmation && !confirmedRestrictedModels[m.name];
-                  const isMock = providerStatus?.active_provider_id === 'mock' || providerStatus?.is_mock_fallback;
-                  const canSwitch = isMock || m.is_installed;
-                  const badgeText = !canSwitch
-                    ? 'Not downloaded'
-                    : m.name.startsWith('gguf:')
-                    ? `Custom GGUF${m.size_gb ? ` · ${m.size_gb}GB` : ''}`
-                    : m.is_installed && !isMock
-                    ? `Installed${m.size_gb ? ` · ${m.size_gb}GB` : ''}`
-                    : null;
-                  return (
-                    <button
-                      key={m.name}
-                      type="button"
-                      disabled={!canSwitch}
-                      onClick={() => {
-                        if (!canSwitch) return;
-                        setDropdownOpen(false);
-                        onSelectModel(m);
-                      }}
-                      title={
-                        canSwitch
-                          ? `Switch to ${m.display_name}`
-                          : `Not downloaded locally — pull in Ollama (${m.name}) or place .gguf inside backend/models/`
-                      }
-                      className={`w-full text-left px-2.5 py-2 rounded-lg flex items-center justify-between gap-2 transition-colors ${
-                        !canSwitch
-                          ? 'opacity-45 cursor-not-allowed text-slate-500'
-                          : isActive
-                          ? 'bg-white/[0.09] text-white'
-                          : 'text-slate-300 hover:bg-white/[0.05]'
-                      }`}
-                    >
-                      <div className="min-w-0 flex-1">
-                        <div className="flex items-center gap-1.5">
-                          <span className="text-[12.5px] font-medium truncate">{m.display_name}</span>
-                          {needsConfirm && <Lock className="w-3 h-3 text-amber-400 shrink-0" />}
-                          {badgeText && (
-                            <span
-                              className={`text-[9.5px] px-1.5 py-0.5 rounded shrink-0 ${
-                                !canSwitch
-                                  ? 'bg-white/[0.05] text-slate-400'
-                                  : m.name.startsWith('gguf:')
-                                  ? 'bg-cyan-500/15 text-cyan-300'
-                                  : 'bg-emerald-500/15 text-emerald-300'
-                              }`}
-                            >
-                              {badgeText}
-                            </span>
-                          )}
-                        </div>
-                        <p className="text-[11px] text-slate-500 truncate">{m.role_label}</p>
-                      </div>
-                      {isActive && <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />}
-                    </button>
-                  );
-                })}
+      {/* Right Single Telemetry Pill + Focus + Notifications + Window Controls */}
+      <div className="flex items-center gap-1.5 shrink-0 electron-no-drag">
+        {/* Single Clean Telemetry Pill (Zero Duplication Across Screen) */}
+        <div
+          className="glass-pill-light rounded-full px-2.5 py-1 flex items-center gap-1.5 text-[11px] font-mono text-ink shrink-0"
+          title={`RAM Used: ${metrics.ram_used_gb} / ${metrics.ram_total_gb} GB`}
+        >
+          <span
+            className={`w-1.5 h-1.5 rounded-full shrink-0 ${
+              metrics.status === 'critical'
+                ? 'bg-red-500'
+                : metrics.status === 'constrained'
+                ? 'bg-amber-500'
+                : 'bg-emerald-600'
+            }`}
+          />
+          <span className="font-medium hidden sm:inline">{shortModel}</span>
+          <span className="text-ink-subtle hidden sm:inline">·</span>
+          <span>{Math.round(metrics.cpu_percent)}%</span>
+          <span className="text-ink-subtle">·</span>
+          <span>{Math.round(metrics.ram_available_gb)}GB</span>
+        </div>
 
-                <div className="pt-1.5 mt-1 border-t border-white/[0.07] flex items-center gap-1.5 px-1">
-                  {window.nexusAPI?.system?.importGgufModel && (
-                    <button
-                      type="button"
-                      onClick={async () => {
-                        const res = await window.nexusAPI?.system?.importGgufModel?.();
-                        if (res && !res.error) {
-                          onRefreshModels?.();
-                        }
-                      }}
-                      className="flex-1 flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-cyan-500/15 hover:bg-cyan-500/25 border border-cyan-500/30 text-[11px] font-medium text-cyan-200 transition-colors"
-                      title="Pick a downloaded .gguf model file to add into NEXUS"
-                    >
-                      <Plus className="w-3 h-3" />
-                      <span>Add .gguf</span>
-                    </button>
-                  )}
-                  {window.nexusAPI?.system?.openModelsFolder && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void window.nexusAPI?.system?.openModelsFolder?.();
-                      }}
-                      className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] text-[11px] text-slate-200 transition-colors"
-                      title="Open backend/models folder to copy/paste .gguf files"
-                    >
-                      <FolderOpen className="w-3 h-3 text-cyan-300" />
-                      <span>Folder</span>
-                    </button>
-                  )}
-                  {onRefreshModels && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        void onRefreshModels();
-                      }}
-                      className="flex items-center justify-center gap-1 px-2 py-1.5 rounded-lg bg-white/[0.04] hover:bg-white/[0.09] text-[11px] text-slate-200 transition-colors"
-                      title="Re-scan Ollama and backend/models/*.gguf"
-                    >
-                      <RefreshCw className="w-3 h-3" />
-                    </button>
-                  )}
-                </div>
-              </div>
+        {/* Focus Mode Toggle */}
+        <button
+          onClick={onToggleFocusMode}
+          title={focusMode ? 'Exit Focus Mode' : 'Deep Focus Mode (dims peripheral cards)'}
+          className={`w-7 h-7 rounded-full flex items-center justify-center shrink-0 ${
+            focusMode
+              ? 'bg-obsidian text-white shadow-md'
+              : 'glass-pill-light text-ink-muted hover:text-ink'
+          }`}
+        >
+          <Moon className="w-3.5 h-3.5" />
+        </button>
+
+        {/* Notifications Bell */}
+        <div className="relative shrink-0">
+          <button
+            onClick={() => setShowNotifs((p) => !p)}
+            title="Reminders & Alerts"
+            className="w-7 h-7 rounded-full glass-pill-light text-ink-muted hover:text-ink flex items-center justify-center relative"
+          >
+            <Bell className="w-3.5 h-3.5" />
+            {unreadNotificationsCount > 0 && (
+              <span className="absolute top-1.5 right-1.5 w-1.5 h-1.5 rounded-full bg-amber-500" />
             )}
-          </div>
-
-          <button
-            type="button"
-            onClick={onToggleAutoRouting}
-            className={`flex items-center gap-1 px-2.5 py-1.5 rounded-lg border text-[11.5px] font-medium transition-colors ${
-              autoRouting
-                ? 'border-cyan-500/35 bg-cyan-500/10 text-cyan-200'
-                : 'border-white/[0.08] bg-[#131722] text-slate-400 hover:text-slate-200'
-            }`}
-            title="Auto-route between Fast Chat, Coding (Qwen Coder), and Balanced models while respecting RAM/CPU limits"
-          >
-            <Zap className="w-3 h-3" />
-            <span>{autoRouting ? 'Auto' : 'Manual'}</span>
-          </button>
-        </div>
-
-        {/* Right: Mini Mode + Context Drawer + Window Controls */}
-        <div className="flex items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onEnterMiniMode}
-            className="flex items-center gap-1.5 px-2.5 py-1.5 rounded-lg border border-white/[0.08] bg-[#131722] hover:bg-[#191E2C] text-[12px] font-medium text-slate-200 transition-colors"
-            title="Switch to floating Mini Dynamic Island (Alt+Space)"
-          >
-            <PictureInPicture2 className="w-3.5 h-3.5 text-slate-400" />
-            <span>Mini Mode</span>
           </button>
 
-          <button
-            type="button"
-            onClick={onToggleInfoPanel}
-            className={`p-1.5 rounded-lg border transition-colors ${
-              isInfoPanelOpen
-                ? 'border-white/20 bg-white/[0.09] text-white'
-                : 'border-white/[0.08] bg-[#131722] text-slate-400 hover:text-slate-200 hover:bg-[#191E2C]'
-            }`}
-            title={isInfoPanelOpen ? 'Hide workspace context' : 'Show workspace context'}
-          >
-            <PanelRight className="w-4 h-4" />
-          </button>
-
-          <div className="w-px h-4 bg-white/[0.08] mx-1" />
-
-          <button
-            type="button"
-            onClick={onMinimize}
-            className="p-1.5 text-slate-400 hover:text-slate-100 hover:bg-white/[0.06] rounded-lg transition-colors"
-            title="Minimize window"
-          >
-            <Minus className="w-4 h-4" />
-          </button>
-
-          <button
-            type="button"
-            onClick={() => setShowExitConfirm(true)}
-            className="p-1.5 text-slate-400 hover:text-red-400 hover:bg-red-500/10 rounded-lg transition-colors"
-            title="Exit NEXUS cleanly"
-          >
-            <X className="w-4 h-4" />
-          </button>
-        </div>
-      </header>
-
-      {/* Explicit Clean Exit Confirmation Modal */}
-      {showExitConfirm && (
-        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-center justify-center p-4">
-          <div className="bg-[#131722] border border-white/[0.1] rounded-2xl max-w-md w-full p-6 shadow-2xl space-y-4">
-            <div className="flex items-center gap-3 text-amber-400">
-              <AlertTriangle className="w-5 h-5" />
-              <h2 className="text-sm font-semibold text-slate-100">Fully Exit NEXUS?</h2>
+          {showNotifs && (
+            <div className="absolute right-0 mt-2 w-72 glass-card rounded-2xl p-3.5 z-50 space-y-2">
+              <div className="text-xs font-semibold text-ink">Gentle Reminders</div>
+              <div className="text-[11px] text-ink-muted bg-white/70 rounded-xl p-2.5 border border-white">
+                Design Review starts in <span className="font-semibold text-ink">25 mins</span> (10:00 AM).
+              </div>
+              <div className="text-[11px] text-ink-muted bg-white/70 rounded-xl p-2.5 border border-white">
+                Elena sent updated API v2 endpoints for your 11:00 block.
+              </div>
             </div>
-            <p className="text-xs text-slate-400 leading-relaxed">
-              This will cleanly shut down the local AI server, close SQLite connections, and dismiss the background companion.
-            </p>
-            <div className="flex items-center justify-end gap-2.5 pt-1">
-              <button
-                type="button"
-                onClick={() => setShowExitConfirm(false)}
-                className="px-3.5 py-2 rounded-lg text-xs font-medium text-slate-300 hover:bg-white/[0.06] transition-colors"
-              >
-                Cancel
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setShowExitConfirm(false);
-                  onExit();
-                }}
-                className="px-3.5 py-2 rounded-lg text-xs font-medium bg-red-500/20 text-red-300 hover:bg-red-500/30 border border-red-500/30 transition-colors"
-              >
-                Terminate & Exit
-              </button>
-            </div>
-          </div>
+          )}
         </div>
-      )}
-    </>
+
+        {/* Mini (Collapse to Always-On Dynamic Island) */}
+        <button
+          onClick={onMinimizeToIsland}
+          title="Collapse Main Window & Keep Always-On Dynamic Island"
+          className="px-2.5 py-1 rounded-full glass-pill-light text-[11px] font-medium text-ink hover:bg-white flex items-center gap-1 shrink-0"
+        >
+          <Minimize2 className="w-3 h-3" />
+          <span>Mini</span>
+        </button>
+
+        {/* Window Controls (- □ X) */}
+        <div className="flex items-center gap-0.5 pl-0.5 shrink-0">
+          <button
+            onClick={onMinimizeWindow}
+            title="Minimize"
+            className="w-6 h-6 rounded-full hover:bg-black/[0.06] text-ink-muted hover:text-ink flex items-center justify-center transition-colors"
+          >
+            <Minus className="w-3 h-3" />
+          </button>
+          <button
+            onClick={() => {
+              const nexusAPI = (window as any).nexusAPI;
+              if (nexusAPI?.system?.toggleMaximize) {
+                nexusAPI.system.toggleMaximize();
+              }
+              setIsMaximized((p) => !p);
+            }}
+            title={isMaximized ? 'Restore' : 'Maximize'}
+            className="w-6 h-6 rounded-full hover:bg-black/[0.06] text-ink-muted hover:text-ink flex items-center justify-center transition-colors"
+          >
+            {isMaximized ? <Maximize2 className="w-2.5 h-2.5" /> : <Square className="w-2.5 h-2.5" />}
+          </button>
+          <button
+            onClick={onExitRequest}
+            title="Exit NEXUS"
+            className="w-6 h-6 rounded-full hover:bg-red-500/15 text-ink-muted hover:text-red-600 flex items-center justify-center transition-colors"
+          >
+            <X className="w-3 h-3" />
+          </button>
+        </div>
+      </div>
+    </header>
   );
 };

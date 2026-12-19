@@ -1,22 +1,28 @@
 <!doctype html>
-<html lang="en" class="dark">
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/nexus-icon.svg" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <title>NEXUS — Local-First Personal AI Operating System</title>
+    <title>NEXUS — Personal JARVIS AI Operating System</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&family=JetBrains+Mono:wght@400;500;600&display=swap"
+      rel="stylesheet"
+    />
     <style>
-      /* Keep body transparent so transparent companion window shows no solid box; mainWindow sets #0B0C10 */
-      html, body {
-        background-color: transparent;
-        color: #F0F1F7;
+      html,
+      body {
         margin: 0;
         padding: 0;
         overflow: hidden;
+        background: transparent;
+        color: #141518;
       }
     </style>
   </head>
-  <body class="bg-transparent text-nexus-text antialiased selection:bg-lavender/20 selection:text-lavender">
+  <body class="antialiased selection:bg-sky-200/60 selection:text-[#141518]">
     <div id="root"></div>
     <script type="module" src="/src/main.tsx"></script>
   </body>

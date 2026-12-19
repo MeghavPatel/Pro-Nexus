@@ -138,13 +138,13 @@ async function enterMainMode(): Promise<void> {
 
 async function createMainWindow(): Promise<void> {
   mainWindow = new BrowserWindow({
-    width: 1280,
-    height: 820,
+    width: 1320,
+    height: 840,
     minWidth: 960,
-    minHeight: 620,
-    backgroundColor: '#0B0D12',
-    frame: true,
-    titleBarStyle: 'default',
+    minHeight: 640,
+    backgroundColor: '#00000000',
+    frame: false,
+    transparent: true,
     autoHideMenuBar: true,
     icon: fs.existsSync(ICON_ICO_PATH) ? ICON_ICO_PATH : ICON_PNG_PATH,
     title: 'NEXUS — Personal AI OS',
@@ -591,6 +591,16 @@ ipcMain.on('app:minimize', (event) => {
   mainWindow?.minimize();
 });
 
+ipcMain.on('app:toggle-maximize', (event) => {
+  if (!isTrustedRendererFrame(event)) return;
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  if (mainWindow.isMaximized()) {
+    mainWindow.unmaximize();
+  } else {
+    mainWindow.maximize();
+  }
+});
+
 ipcMain.on('app:enter-mini-mode', (event) => {
   if (!isTrustedRendererFrame(event)) return;
   void enterMiniMode();
@@ -647,14 +657,25 @@ ipcMain.on('companion:resize', (event, rawArg: unknown) => {
     return;
   }
 
-  const { width } = screen.getPrimaryDisplay().workAreaSize;
-  const targetWidth = expanded ? reqWidth : 272;
-  const targetHeight = expanded ? reqHeight : 60;
-  const x = Math.round((width - targetWidth) / 2);
+  const targetWidth = expanded ? reqWidth : 284;
+  const targetHeight = expanded ? reqHeight : 56;
+  const bounds = companionWindow.getBounds();
+  const centerX = bounds.x + Math.round(bounds.width / 2);
+  const x = Math.max(0, centerX - Math.round(targetWidth / 2));
 
   companionWindow.setResizable(true);
-  companionWindow.setBounds({ x, y: 16, width: targetWidth, height: targetHeight });
+  companionWindow.setBounds({ x, y: bounds.y, width: targetWidth, height: targetHeight });
   companionWindow.setResizable(false);
+});
+
+ipcMain.on('companion:move-by', (event, rawDelta: unknown) => {
+  if (!isTrustedRendererFrame(event)) return;
+  if (!companionWindow || companionWindow.isDestroyed()) return;
+  if (!rawDelta || typeof rawDelta !== 'object') return;
+  const { dx, dy } = rawDelta as { dx?: unknown; dy?: unknown };
+  if (typeof dx !== 'number' || typeof dy !== 'number' || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+  const [x, y] = companionWindow.getPosition();
+  companionWindow.setPosition(Math.round(x + dx), Math.round(y + dy));
 });
 
 ipcMain.on('companion:background-task', (event, rawTask: unknown) => {
